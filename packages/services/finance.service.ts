@@ -1,4 +1,5 @@
 import { moedaService, ehReal } from "./moeda.service";
+import { chaveCategoria } from "../utils/categorias";
 import { supabase } from "./supabase";
 import { lerParcelaDaDescricao, descricaoSemParcela } from "../utils/parcelas";
 import { getFaturaCycle, getFaturaMesReferencia, getVencimentoDiaDoMes } from "../utils/cartao.utils";
@@ -617,6 +618,14 @@ export const financeService = {
   },
 
   async addCategoria(usuario_id: string, dados: any) {
+    // Já existe com o mesmo nome (sem acento, singular/plural)? Usa a que existe
+    if (dados?.nome) {
+      let q = supabase.from("categorias").select("*").eq("usuario_id", usuario_id).eq("ativa", true);
+      if (dados.tipo) q = q.eq("tipo", dados.tipo);
+      const { data: existentes } = await q;
+      const igual = (existentes || []).find((c: any) => chaveCategoria(c.nome) === chaveCategoria(dados.nome));
+      if (igual) return igual;
+    }
     const { data, error } = await supabase.from("categorias").insert([{ ...dados, usuario_id }]).select().single();
     if (error) throw error;
     return data;
@@ -776,13 +785,13 @@ export const financeService = {
     // 🔍 BUSCA CATEGORIA ID (Mapeamento Gradual) — aceita o id direto quando já conhecido
     let categoria_id = form.categoria_id || null;
     if (!categoria_id && form.categoria) {
-      const { data: cat } = await supabase
+      const { data: cats } = await supabase
         .from("categorias")
-        .select("id")
+        .select("id, nome")
         .eq("usuario_id", usuario_id)
-        .eq("nome", form.categoria)
         .eq("tipo", "DESPESA")
-        .single();
+        .eq("ativa", true);
+      const cat = (cats || []).find((c: any) => chaveCategoria(c.nome) === chaveCategoria(form.categoria));
       if (cat) categoria_id = cat.id;
     }
 

@@ -1,3 +1,5 @@
+import SeletorAssinatura from "./SeletorAssinatura";
+import { assinaturasService } from "../../../../packages/services/assinaturas.service";
 import SeletorCategoria from "./SeletorCategoria";
 import InputMoeda from "./InputMoeda";
 import React, { useState, useEffect } from "react";
@@ -18,6 +20,8 @@ export default function GlobalTransactionModal({ isOpen, onClose, userId }: { is
     const [descricao, setDescricao] = useState("");
     const [data, setData] = useState(() => hojeISO());
     const [categoriaId, setCategoriaId] = useState("");
+    // Categoria Assinaturas: qual assinatura este lançamento paga/recebe
+    const [assinaturaId, setAssinaturaId] = useState("");
     const [formaPagamento, setFormaPagamento] = useState<"CONTA" | "CARTAO">("CONTA");
     const [contaId, setContaId] = useState("");
     const [cartaoId, setCartaoId] = useState("");
@@ -140,7 +144,7 @@ export default function GlobalTransactionModal({ isOpen, onClose, userId }: { is
             const extrasDestino = transferenciaEntreMoedas ? { valor_destino_na_conta: recebido } : {};
 
             // Integração com financeService
-            await financeService.addTransacao(userId, {
+            const tx: any = await financeService.addTransacao(userId, {
                 ...extrasMoeda,
                 ...extrasDestino,
                 tipo,
@@ -156,6 +160,12 @@ export default function GlobalTransactionModal({ isOpen, onClose, userId }: { is
                 conta_destino_id: contaDestinoId
             });
             
+            if (assinaturaId && tipo !== "TRANSFERENCIA") {
+                await assinaturasService
+                    .vincularLancamento(userId, { assinatura_id: assinaturaId, transacao_id: tx?.id || null, data, valor: estrangeira ? valorEmReais : numericValue, descricoes: [descricao] })
+                    .catch((e) => console.warn("Não consegui ligar à assinatura:", e));
+                setAssinaturaId("");
+            }
             toast.success("Movimentação registrada com sucesso!");
             onClose();
 
@@ -288,6 +298,15 @@ export default function GlobalTransactionModal({ isOpen, onClose, userId }: { is
                                     onChange={setCategoriaId}
                                     textoVazio="Selecione..."
                                     className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-slate-800 dark:text-slate-100 font-medium outline-none focus:border-indigo-500"
+                                />
+                                <SeletorAssinatura
+                                    categoria={categoriaId}
+                                    categoriaEhId
+                                    entrada={tipo === "ENTRADA"}
+                                    descricao={descricao}
+                                    valor={lerMoeda(valor)}
+                                    value={assinaturaId}
+                                    onChange={setAssinaturaId}
                                 />
                             </div>
                         )}

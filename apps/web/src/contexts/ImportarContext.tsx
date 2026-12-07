@@ -1,4 +1,6 @@
 import { gravarMovimentacoes, inserirMovimentacoes, moedasDasContas } from "../../../../packages/services/finance.service";
+import { chaveCategoria, semCategoriasRepetidas } from "../../../../packages/utils/categorias";
+import { assinaturasService, sugerirAssinatura, type Assinatura } from "../../../../packages/services/assinaturas.service";
 import { despesasCompartilhadasService, type Grupo } from "../../../../packages/services/despesas-compartilhadas.service";
 import { moedaService, ehReal, MOEDAS, formatarMoeda } from "../../../../packages/services/moeda.service";
 import { registrarRetirada, classificarComoRetirada } from "../../../../packages/services/empresa.service";
@@ -81,6 +83,10 @@ export interface TransacaoPreview {
 	divisao_tx_id?: string;
 	/** "Para terceiro" num grupo: a compra é dividida igualmente entre os membros */
 	grupo_id?: string;
+	/** Assinatura que esta linha paga/recebe (categoria Assinaturas) */
+	assinatura_id?: string;
+	/** Descrição como veio do banco, antes de você renomear (ex.: "Claro S A") */
+	descricao_banco?: string;
 }
 
 /** Lançamento de divisão que você pagou e que uma linha do extrato/fatura pode ser. */
@@ -184,6 +190,8 @@ interface ImportarContextProps {
 	usuarioNome: string;
 	usuarioCpf: string;
 	categorias: string[];
+	/** Assinaturas ativas, para ligar a linha com a categoria Assinaturas */
+	assinaturas: Assinatura[];
 
 	setFile: React.Dispatch<React.SetStateAction<File | null>>;
 	setPreview: React.Dispatch<React.SetStateAction<TransacaoPreview[]>>;
@@ -740,13 +748,14 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 	const [usuarioNome, setUsuarioNome] = useState<string>("");
 	const [usuarioCpf, setUsuarioCpf] = useState<string>("");
 	const [categorias, setCategorias] = useState<string[]>(CATEGORIAS_PADRAO);
+	const [assinaturas, setAssinaturas] = useState<Assinatura[]>([]);
 	const [categoriaMap, setCategoriaMap] = useState<Record<string, string>>({});
 
 	const adicionarCategoria = async (nome: string) => {
 		const limpo = nome.trim();
 		if (!limpo) return;
 		setCategorias(prev => {
-			if (prev.some(c => c.toLowerCase() === limpo.toLowerCase())) return prev;
+			if (prev.some(c => chaveCategoria(c) === chaveCategoria(limpo))) return prev;
 			return [...prev, limpo];
 		});
 
@@ -793,6 +802,10 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				financeService.getCategorias(user.id).catch(() => []),
 			]);
 			despesasCompartilhadasService.getGrupos(user.id).then(setGrupos).catch(() => setGrupos([]));
+			assinaturasService
+				.listar(user.id)
+				.then((r) => setAssinaturas(r.assinaturas.filter((a) => a.ativa)))
+				.catch(() => setAssinaturas([]));
 			// Divisões que você pagou (grupo ou 1 a 1): uma compra do PDF pode ser uma delas
 			const { data: dataDivisao } = await supabase
 				.from("transacoes")
@@ -826,7 +839,8 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 			);
 
 			const nomesDoBanco = (dataCategorias || []).map((c: any) => c.nome);
-			const todasCategorias = Array.from(new Set([...CATEGORIAS_PADRAO, ...nomesDoBanco])).filter(Boolean);
+			// Sem repetidas: "Assinatura" do banco e "Assinaturas" da lista padrão viram uma só
+			const todasCategorias = semCategoriasRepetidas([...nomesDoBanco, ...CATEGORIAS_PADRAO].filter(Boolean));
 			setCategorias(todasCategorias);
 
 			const mapCat: Record<string, string> = {};
@@ -1508,7 +1522,7 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				};
 			});
 
-			const conciliados = executarConciliacao(processados, contatos);
+			const conciliados = executarConciliacao(processados, contatos).map((p) => comAssinaturaSugerida(p));
 			setPreview(conciliados);
 			clearInterval(interval);
 			setProgress(100);
@@ -1530,11 +1544,27 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 		}
 	};
 
+	/** Linha que é de uma assinatura (pelo nome no extrato): já liga e põe a categoria Assinaturas */
+	const nomeCategoriaAssinatura = () => categorias.find((c) => chaveCategoria(c) === "assinatura") || "Assinaturas";
+	const comAssinaturaSugerida = (p: TransacaoPreview): TransacaoPreview => {
+		if (p.ignorar || p.assinatura_id || (p.tipo_transacao !== "Gasto" && p.tipo_transacao !== "Fatura" && p.tipo_transacao !== "Entrada")) return p;
+		const a = sugerirAssinatura(assinaturas, { descricao: p.descricao, valor: Number(p.valor) || 0, entrada: p.tipo_transacao === "Entrada" });
+		return a ? { ...p, assinatura_id: a.id, categoria: nomeCategoriaAssinatura() } : p;
+	};
+
 	const updateItem = (id: string, field: string, value: any) => {
 		setPreview(prev => {
 			const updated = prev.map(p => {
 				if (p.id !== id) return p;
 				const next = { ...p, [field]: value };
+				// Guarda o nome que veio do banco antes de você renomear (a assinatura aprende por ele)
+				if (field === "descricao" && p.descricao_banco === undefined) next.descricao_banco = p.descricao;
+				// Mudou para a categoria Assinaturas: tenta adivinhar qual
+				if (field === "categoria" && chaveCategoria(value) === "assinatura" && !p.assinatura_id) {
+					const a = sugerirAssinatura(assinaturas, { descricao: p.descricao_banco || p.descricao, valor: Number(p.valor) || 0, entrada: p.tipo_transacao === "Entrada" });
+					if (a) next.assinatura_id = a.id;
+				}
+				if (field === "categoria" && chaveCategoria(value) !== "assinatura") next.assinatura_id = undefined;
 				if (field === "ignorar" && value === false) {
 					next.manualOverride = true;
 					next.ignoredReason = "";
@@ -1668,6 +1698,18 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				i.moeda && i.valor_original ? { moeda: i.moeda, valor_original: i.valor_original, cotacao: i.cotacao } : {};
 
 			// 1. Entradas (Receitas ou Ajustes)
+			// Linha com assinatura escolhida: marca o mês como pago e ensina o nome do banco
+			const ligarAssinatura = (item: TransacaoPreview, txId: string | null) =>
+				assinaturasService
+					.vincularLancamento(user.id, {
+						assinatura_id: item.assinatura_id!,
+						transacao_id: txId,
+						data: item.data,
+						valor: item.valor,
+						descricoes: [item.descricao_banco || item.descricao],
+					})
+					.catch((e: any) => console.warn("Não consegui ligar à assinatura:", e));
+
 			const entradas = itemsToSave.filter(i => i.tipo_transacao === "Entrada");
 			for (const item of entradas) {
 				const isLimite = item.tipo === "AJUSTE" || (item.descricao && /limite\s+convertido/i.test(item.descricao));
@@ -1681,11 +1723,12 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				let categoriaId: string | null = null;
 				if (txCat) {
 					// Estorno abate gasto: usa a categoria de despesa com esse nome (ex.: "Empréstimo")
-					const { data: cats } = await supabase
+					const { data: todasCats } = await supabase
 						.from("categorias")
-						.select("id, tipo")
+						.select("id, tipo, nome")
 						.eq("usuario_id", user.id)
-						.ilike("nome", txCat.trim());
+						.eq("ativa", true);
+					const cats = (todasCats || []).filter((c: any) => chaveCategoria(c.nome) === chaveCategoria(txCat));
 					const cat = isEstorno
 						? (cats || []).find((c: any) => c.tipo === "DESPESA") || (cats || [])[0]
 						: (cats || []).find((c: any) => c.tipo !== "DESPESA") || (cats || [])[0];
@@ -1734,6 +1777,7 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 
 				if (tx) {
 					importados++;
+					if (item.assinatura_id) await ligarAssinatura(item, tx.id);
 					if (tx.conta_id) {
 						await gravarMovimentacoes([{
 							usuario_id: user.id,
@@ -1889,6 +1933,7 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 					moeda_mov: item.moeda_mov,
 				});
 				if (divisao) await ligarDivisao((txGasto as any)?.id || null).catch((e: any) => console.warn("Não consegui ligar a compra à divisão:", e));
+				if (item.assinatura_id) await ligarAssinatura(item, (txGasto as any)?.id || null);
 				// Parcela de empréstimo paga pelo extrato: dá baixa na dívida (data e valor reais)
 				if (item.divida_id && !isFaturaTrans && (txGasto as any)?.id) {
 					await financeService
@@ -2278,6 +2323,7 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				usuarioNome,
 				usuarioCpf,
 				categorias,
+				assinaturas,
 				adicionarCategoria,
 				setFile,
 				setPreview,

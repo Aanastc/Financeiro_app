@@ -5,6 +5,12 @@ import { Loader2, Pencil, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { supabase } from "../../../../packages/services/supabase";
 import type { Grupo } from "../../../../packages/services/despesas-compartilhadas.service";
+import { contatoNaDescricao, recebimentosDivisaoService } from "../../../../packages/services/recebimentos-divisao.service";
+import { assinaturasService } from "../../../../packages/services/assinaturas.service";
+import SeletorAssinatura from "./SeletorAssinatura";
+
+/** O que é este lançamento (gasto/entrada comum) */
+type Uso = "MEU" | "PAGUEI_DIVIDA" | "PARA_OUTRO" | "RECEBI_DIVIDA";
 
 interface Props {
 	/** id da transação a editar (null = fechado) */
@@ -100,6 +106,19 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 	// Divisão com uma pessoa (sem grupo)
 	const [pagouAmigo, setPagouAmigo] = useState<"VOCE" | "AMIGO">("VOCE");
 	const [parteOutro, setParteOutro] = useState("");
+	// Gasto/entrada comum: onde foi pago, se conta nos totais e o que ele é
+	const [contas, setContas] = useState<any[]>([]);
+	const [cartoes, setCartoes] = useState<any[]>([]);
+	const [contatos, setContatos] = useState<any[]>([]);
+	const [contaId, setContaId] = useState("");
+	const [cartaoId, setCartaoId] = useState("");
+	const [considerarSoma, setConsiderarSoma] = useState(true);
+	const [uso, setUso] = useState<Uso>("MEU");
+	const [contatoUso, setContatoUso] = useState("");
+	const [abater, setAbater] = useState(true);
+	const [itensDivida, setItensDivida] = useState<{ id: string; data: string; descricao: string; aberto: number }[]>([]);
+	const [assinaturaId, setAssinaturaId] = useState("");
+	const [assinaturaInicial, setAssinaturaInicial] = useState("");
 
 	const meta = useMemo(() => lerMeta(original?.observacao), [original]);
 	const sufixoGrupo = meta?.grupo_nome ? ` [${meta.grupo_nome}]` : "";
@@ -117,7 +136,7 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 		setOriginal(null);
 		supabase
 			.from("transacoes")
-			.select("id, descricao, valor, data, observacao, terceiro, terceiro_pago, categoria_id, contato_id, conta_id, cartao_id, considerar_soma")
+			.select("id, usuario_id, tipo, descricao, valor, data, observacao, terceiro, terceiro_pago, categoria_id, contato_id, conta_id, cartao_id, considerar_soma")
 			.eq("id", transacaoId)
 			.single()
 			.then(({ data: t, error }) => {
@@ -132,6 +151,30 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				setValor(paraTexto(Number(t.valor)));
 				setData(t.data);
 				setCategoriaId(t.categoria_id || "");
+				setContaId(t.conta_id || "");
+				setCartaoId(t.cartao_id || "");
+				setConsiderarSoma(t.considerar_soma !== false);
+				setUso(
+					m?.pagamento_divisao ? "PAGUEI_DIVIDA" : m?.acerto_divisao ? "RECEBI_DIVIDA" : t.terceiro && t.tipo !== "RECEITA" ? "PARA_OUTRO" : "MEU",
+				);
+				setContatoUso(t.contato_id || m?.pagamento_divisao?.contato_id || m?.contato_id || "");
+				setAbater(true);
+				setAssinaturaId("");
+				setAssinaturaInicial("");
+				// Listas para os campos de conta/cartão/pessoa e a assinatura já ligada
+				Promise.all([
+					supabase.from("contas_bancarias").select("id, nome, empresa_id").eq("usuario_id", t.usuario_id).order("nome"),
+					supabase.from("cartoes").select("id, nome").eq("usuario_id", t.usuario_id).order("nome"),
+					supabase.from("contatos").select("id, nome").eq("usuario_id", t.usuario_id).order("nome"),
+					supabase.from("assinatura_pagamentos").select("assinatura_id").eq("transacao_id", t.id).limit(1),
+				]).then(([cn, cr, ct, ap]) => {
+					setContas(cn.data || []);
+					setCartoes(cr.data || []);
+					setContatos(ct.data || []);
+					const ligada = (ap.data || [])[0]?.assinatura_id || "";
+					setAssinaturaId(ligada);
+					setAssinaturaInicial(ligada);
+				});
 				setNota(m ? (typeof m.nota === "string" ? m.nota : "") : String(t.observacao || ""));
 				const grupoNome = m?.grupo_nome ? ` [${m.grupo_nome}]` : "";
 				setDescricao(grupoNome && String(t.descricao || "").endsWith(grupoNome) ? String(t.descricao).slice(0, -grupoNome.length) : t.descricao || "");
@@ -175,6 +218,35 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 			});
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [transacaoId]);
+
+	// Pagamento/recebimento de dívida com uma pessoa: o que está em aberto com ela
+	const jaLigadoPessoa = Boolean(meta?.pagamento_divisao || meta?.acerto_divisao);
+	useEffect(() => {
+		setItensDivida([]);
+		if (!original || jaLigadoPessoa || !contatoUso || (uso !== "PAGUEI_DIVIDA" && uso !== "RECEBI_DIVIDA")) return;
+		let ativo = true;
+		const busca =
+			uso === "PAGUEI_DIVIDA"
+				? recebimentosDivisaoService.itensQueDevo(original.usuario_id, contatoUso)
+				: recebimentosDivisaoService.itensEmAberto(original.usuario_id, contatoUso).then((l) =>
+						l.map((t: any) => ({ id: t.id, data: String(t.data).slice(0, 10), descricao: String(t.meta?.descricao_original || t.descricao || "Lançamento"), aberto: t.aberto })),
+					);
+		busca.then((l) => ativo && setItensDivida(l)).catch(() => ativo && setItensDivida([]));
+		return () => {
+			ativo = false;
+		};
+	}, [original, uso, contatoUso, jaLigadoPessoa]);
+
+	// Escolheu "paguei/recebi de alguém": tenta achar a pessoa pelo nome na descrição
+	const escolherUso = (novo: Uso) => {
+		setUso(novo);
+		if (novo !== "MEU" && !contatoUso) {
+			const achado = contatoNaDescricao(`${original?.descricao || ""} ${descricao}`, contatos);
+			if (achado) setContatoUso(achado.id);
+		}
+		if (novo === "PAGUEI_DIVIDA") setConsiderarSoma(false);
+		if (novo === "MEU" || novo === "RECEBI_DIVIDA") setConsiderarSoma(original?.considerar_soma !== false || novo === "RECEBI_DIVIDA");
+	};
 
 	if (!transacaoId) return null;
 
@@ -322,6 +394,31 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				if (Math.abs((Number(novoMeta.valor_total) || 0) - valorAntigo) < 0.005) novoMeta.valor_total = novoValor;
 			}
 			if (tipoCategoria) update.categoria_id = categoriaId || null;
+			// Onde foi pago (só troca conta por conta e cartão por cartão)
+			if (original.conta_id && contaId && contaId !== original.conta_id) update.conta_id = contaId;
+			if (original.cartao_id && cartaoId && cartaoId !== original.cartao_id) update.cartao_id = cartaoId;
+			if (uso !== "MEU" && !contatoUso) return toast.error("Escolha a pessoa.");
+			if (uso === "PARA_OUTRO") {
+				update.terceiro = true;
+				update.contato_id = contatoUso;
+			} else if (original.tipo !== "RECEITA") {
+				update.terceiro = false;
+				if (original.terceiro) update.terceiro_pago = false;
+				update.contato_id = uso === "PAGUEI_DIVIDA" ? contatoUso : original.terceiro ? null : original.contato_id;
+			} else if (uso === "RECEBI_DIVIDA") {
+				update.contato_id = contatoUso;
+			}
+			// Pagar o que devia a alguém não é gasto novo (os itens da dívida já contam)
+			update.considerar_soma = uso === "PAGUEI_DIVIDA" ? false : considerarSoma;
+			const pessoaNome = contatos.find((c) => c.id === contatoUso)?.nome || "";
+			if (uso === "PAGUEI_DIVIDA" || uso === "RECEBI_DIVIDA") {
+				// Guarda junto a ligação com a pessoa (a observação vai para "nota")
+				novoMeta = novoMeta || {};
+				if (uso === "PAGUEI_DIVIDA") novoMeta.pagamento_divisao = { ...(meta?.pagamento_divisao || {}), contato_id: contatoUso, contato_nome: pessoaNome };
+				else Object.assign(novoMeta, { acerto_divisao: true, origem: meta?.origem || "manual", contato_id: contatoUso, contato_nome: pessoaNome });
+			} else if (novoMeta) {
+				delete novoMeta.pagamento_divisao;
+			}
 		}
 
 		if (jaPago > update.valor + 0.005) {
@@ -356,6 +453,35 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 					.update({ valor: update.valor, data })
 					.in("id", acompanham.map((m: any) => m.id));
 				if (errMov) throw errMov;
+			}
+			// Trocou de conta: o dinheiro sai/entra da conta nova
+			if (update.conta_id) {
+				await supabase.from("movimentacoes").update({ conta_id: update.conta_id }).eq("transacao_id", original.id).eq("conta_id", original.conta_id);
+			}
+			// Abate do que devia a / do que te deviam a pessoa (uma vez só)
+			if (modo === "SIMPLES" && abater && !jaLigadoPessoa && contatoUso && (uso === "PAGUEI_DIVIDA" || uso === "RECEBI_DIVIDA")) {
+				const valorTx = update.valor ?? Number(original.valor);
+				const r =
+					uso === "PAGUEI_DIVIDA"
+						? await recebimentosDivisaoService.registrarPagamentoFeito(original.usuario_id, { contatoId: contatoUso, valor: valorTx, data })
+						: await recebimentosDivisaoService.distribuir(original.usuario_id, original.id, contatoUso, valorTx, data, update.conta_id || original.conta_id || "");
+				if (uso === "PAGUEI_DIVIDA" && novoMeta) {
+					novoMeta.pagamento_divisao = { ...novoMeta.pagamento_divisao, abatido: r.aplicado, em: new Date().toISOString() };
+					await supabase.from("transacoes").update({ observacao: JSON.stringify(novoMeta) }).eq("id", original.id);
+				}
+				if (r.aplicado > 0) toast.success(`${moeda(r.aplicado)} abatido${r.sobra > 0.009 ? ` (sobrou ${moeda(r.sobra)})` : ""}.`);
+			}
+			// Categoria Assinaturas: marca o mês como pago e aprende o nome do banco
+			if (modo === "SIMPLES" && assinaturaId && assinaturaId !== assinaturaInicial) {
+				await assinaturasService
+					.vincularLancamento(original.usuario_id, {
+						assinatura_id: assinaturaId,
+						transacao_id: original.id,
+						data,
+						valor: update.valor ?? Number(original.valor),
+						descricoes: [original.descricao, novaDescricao],
+					})
+					.catch((e) => console.warn("Não consegui ligar à assinatura:", e));
 			}
 			toast.success("Lançamento atualizado.");
 			onSalvo();
@@ -587,6 +713,135 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 								<span className={rotulo}>Categoria</span>
 								<SeletorCategoria tipo={tipoCategoria} value={categoriaId} onChange={setCategoriaId} className={campo} />
 							</label>
+						)}
+						{tipoCategoria && modo === "SIMPLES" && original && (
+							<SeletorAssinatura
+								categoria={categoriaId}
+								categoriaEhId
+								entrada={original.tipo === "RECEITA"}
+								descricao={`${original.descricao || ""} ${descricao}`}
+								valor={lerValor(valor)}
+								value={assinaturaId}
+								onChange={setAssinaturaId}
+							/>
+						)}
+
+						{modo === "SIMPLES" && original && (
+							<div className="space-y-3 rounded-2xl border border-slate-200 dark:border-slate-700 p-3">
+								{(original.conta_id || original.cartao_id) && (
+									<label className="block space-y-1">
+										<span className={rotulo}>{original.cartao_id ? "Cartão" : "Conta"}</span>
+										{original.cartao_id ? (
+											<select value={cartaoId} onChange={(e) => setCartaoId(e.target.value)} className={campo}>
+												{cartoes.map((c) => (
+													<option key={c.id} value={c.id}>
+														{c.nome}
+													</option>
+												))}
+											</select>
+										) : (
+											<select value={contaId} onChange={(e) => setContaId(e.target.value)} className={campo}>
+												{contas.map((c) => (
+													<option key={c.id} value={c.id}>
+														{c.nome}
+														{c.empresa_id ? " (empresa)" : ""}
+													</option>
+												))}
+											</select>
+										)}
+									</label>
+								)}
+
+								<div className="space-y-1">
+									<span className={rotulo}>O que é este lançamento?</span>
+									<div className="flex flex-wrap gap-1.5">
+										{(original.tipo === "RECEITA"
+											? ([
+													["MEU", "Entrada minha"],
+													["RECEBI_DIVIDA", "Alguém me pagou o que devia"],
+												] as const)
+											: ([
+													["MEU", "Gasto meu"],
+													["PAGUEI_DIVIDA", "Paguei o que eu devia a alguém"],
+													["PARA_OUTRO", "Foi para outra pessoa (ela me deve)"],
+												] as const)
+										).map(([v, t]) => (
+											<button key={v} type="button" disabled={jaLigadoPessoa && v !== uso} onClick={() => escolherUso(v)} className={botaoOpcao(uso === v)}>
+												{t}
+											</button>
+										))}
+									</div>
+								</div>
+
+								{uso !== "MEU" && (
+									<label className="block space-y-1">
+										<span className={rotulo}>Pessoa</span>
+										<select value={contatoUso} onChange={(e) => setContatoUso(e.target.value)} disabled={jaLigadoPessoa} className={campo}>
+											<option value="">Escolha…</option>
+											{contatos.map((c) => (
+												<option key={c.id} value={c.id}>
+													{c.nome}
+												</option>
+											))}
+										</select>
+									</label>
+								)}
+
+								{(uso === "PAGUEI_DIVIDA" || uso === "RECEBI_DIVIDA") &&
+									contatoUso &&
+									(jaLigadoPessoa ? (
+										<p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+											Já abatido {uso === "PAGUEI_DIVIDA" ? "do que você devia" : "do que te deviam"}
+											{meta?.pagamento_divisao?.abatido ? ` (${moeda(Number(meta.pagamento_divisao.abatido))})` : ""}.
+										</p>
+									) : (
+										(() => {
+											let resta = lerValor(valor);
+											const previa = itensDivida.map((i) => {
+												const usar = centavos(Math.max(0, Math.min(resta, i.aberto)));
+												resta = centavos(resta - usar);
+												return { i, usar };
+											});
+											const emAberto = centavos(itensDivida.reduce((t, i) => t + i.aberto, 0));
+											return (
+												<div className="space-y-2">
+													<label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+														<input type="checkbox" checked={abater} onChange={(e) => setAbater(e.target.checked)} />
+														{uso === "PAGUEI_DIVIDA" ? "Abater do que eu devo" : "Abater do que essa pessoa me deve"} ({moeda(emAberto)} em aberto)
+													</label>
+													{abater && itensDivida.length === 0 && <p className="text-[11px] text-slate-400">Nada em aberto com essa pessoa.</p>}
+													{abater && itensDivida.length > 0 && (
+														<div className="max-h-40 overflow-y-auto rounded-xl bg-slate-50 dark:bg-slate-800/60 divide-y divide-slate-100 dark:divide-slate-700">
+															{previa.map(({ i, usar }) => (
+																<div key={i.id} className={`flex items-center gap-2 px-2.5 py-1.5 text-[11px] ${usar > 0 ? "" : "opacity-50"}`}>
+																	<span className="flex-1 min-w-0 truncate font-semibold text-slate-700 dark:text-slate-200">
+																		{new Date(`${i.data}T12:00:00`).toLocaleDateString("pt-BR")} · {i.descricao}
+																	</span>
+																	<span className={`font-black shrink-0 ${usar >= i.aberto - 0.004 && usar > 0 ? "text-emerald-600" : usar > 0 ? "text-amber-600" : "text-slate-400"}`}>
+																		{usar > 0 ? (usar >= i.aberto - 0.004 ? "quita" : `${moeda(usar)} de ${moeda(i.aberto)}`) : moeda(i.aberto)}
+																	</span>
+																</div>
+															))}
+														</div>
+													)}
+													{abater && resta > 0.009 && itensDivida.length > 0 && (
+														<p className="text-[11px] font-bold text-amber-600">Sobra {moeda(resta)} além do que está em aberto.</p>
+													)}
+												</div>
+											);
+										})()
+									))}
+
+								{uso !== "PAGUEI_DIVIDA" && (
+									<label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+										<input type="checkbox" checked={considerarSoma} onChange={(e) => setConsiderarSoma(e.target.checked)} />
+										Contar nos meus {original.tipo === "RECEITA" ? "totais de entradas" : "totais de gastos"}
+									</label>
+								)}
+								{uso === "PAGUEI_DIVIDA" && (
+									<p className="text-[11px] text-slate-400">Não conta como gasto novo: o que você devia já está nos seus gastos.</p>
+								)}
+							</div>
 						)}
 						{jaPago > 0 && (
 							<p className="text-xs text-slate-500 dark:text-slate-400">

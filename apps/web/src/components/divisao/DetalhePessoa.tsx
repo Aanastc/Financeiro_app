@@ -27,6 +27,8 @@ interface Props {
 	onClose: () => void;
 	onReceber: (itemIds?: string[], valor?: number) => void;
 	onPagar: (item: ItemPessoa) => void;
+	/** "Paguei R$ X": um valor que quita vários itens do que você deve */
+	onPagarVarios?: () => void;
 	onEditar: (id: string) => void;
 	onDesfazer: (id: string) => void;
 	onAlternarOpcional: (item: ItemPessoa) => void;
@@ -49,6 +51,7 @@ export default function DetalhePessoa({
 	onClose,
 	onReceber,
 	onPagar,
+	onPagarVarios,
 	onEditar,
 	onDesfazer,
 	onAlternarOpcional,
@@ -222,6 +225,14 @@ export default function DetalhePessoa({
 					</div>
 
 					<div className="flex flex-wrap items-center gap-2 shrink-0">
+						{pessoa.pagar > 0.009 && onPagarVarios && (
+							<button
+								onClick={onPagarVarios}
+								title="Um valor só (ex.: Pix de várias parcelas): quita do mais antigo para o mais novo"
+								className="px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-2 shadow-md shadow-rose-600/20 cursor-pointer">
+								<Send size={15} /> Paguei
+							</button>
+						)}
 						{pessoa.receber > 0.009 && (
 							<button
 								onClick={() => onReceber()}

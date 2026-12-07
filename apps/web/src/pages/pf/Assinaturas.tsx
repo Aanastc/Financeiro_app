@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "react-hot-toast";
-import { ArrowDownLeft, ArrowUpRight, Check, CreditCard, Pencil, Plus, Repeat, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Check, CreditCard, Pencil, Plus, Repeat, Sparkles, Trash2, Users, X } from "lucide-react";
 import { supabase } from "../../../../../packages/services/supabase";
 import { financeService } from "../../../../../packages/services/finance.service";
 import {
@@ -11,6 +11,7 @@ import {
 	detectarAssinaturas,
 	lancamentoEhDaAssinatura,
 	mesesDevidos,
+	partesDoGrupo,
 	valorMensal,
 	vencimentoNoMes,
 	type Assinatura,
@@ -19,6 +20,8 @@ import {
 	type TipoAssinatura,
 	type TxExtrato,
 } from "../../../../../packages/services/assinaturas.service";
+import { despesasCompartilhadasService, type Grupo } from "../../../../../packages/services/despesas-compartilhadas.service";
+import { notificacoesService } from "../../../../../packages/services/notificacoes.service";
 import { hojeISO, mesAtualISO } from "../../../../../packages/utils/datas";
 import InputMoeda, { lerMoeda } from "../../components/InputMoeda";
 import PageLoader from "../../components/PageLoader";
@@ -43,7 +46,25 @@ const TIPOS: Record<TipoAssinatura, { rotulo: string; curto: string; cor: string
 	RECEBER: { rotulo: "Alguém me paga", curto: "Me pagam", cor: "text-emerald-600 dark:text-emerald-400", fundo: "bg-emerald-50 dark:bg-emerald-500/10", icone: ArrowDownLeft },
 	PAGAR: { rotulo: "Eu pago alguém", curto: "Eu pago", cor: "text-rose-600 dark:text-rose-400", fundo: "bg-rose-50 dark:bg-rose-500/10", icone: ArrowUpRight },
 	MINHA: { rotulo: "No meu cartão/conta", curto: "No meu cartão", cor: "text-violet-600 dark:text-violet-400", fundo: "bg-violet-50 dark:bg-violet-500/10", icone: CreditCard },
+	GRUPO: { rotulo: "Dividida num grupo", curto: "Em grupo", cor: "text-sky-600 dark:text-sky-400", fundo: "bg-sky-50 dark:bg-sky-500/10", icone: Users },
 };
+
+/** Numa assinatura de grupo: quanto é seu, quanto os outros te devem (se você paga) ou você deve (se outro paga) */
+function contaDoGrupo(a: Assinatura, grupo: Grupo | undefined) {
+	if (!grupo) return { minhaParte: 0, euPago: true, pagador: null as string | null, outros: 0 };
+	const membros = grupo.membros || [];
+	const eu = membros.find((m) => m.is_user);
+	const pagador = membros.find((m) => m.id === a.grupo_pagador_id) || eu;
+	const partes = partesDoGrupo(a, grupo);
+	const minhaParte = partes.find((p) => p.id === eu?.id)?.valor || 0;
+	const euPago = !pagador || Boolean(pagador.is_user);
+	return {
+		minhaParte,
+		euPago,
+		pagador: pagador ? pagador.nome.replace(/\s*\(Você\)$/, "") : null,
+		outros: Math.max(0, Number(a.valor) - minhaParte),
+	};
+}
 
 interface Situacao {
 	pendentes: string[]; // meses AAAA-MM sem pagamento
@@ -65,6 +86,9 @@ export default function Assinaturas() {
 	const [contatos, setContatos] = useState<any[]>([]);
 	const [cartoes, setCartoes] = useState<any[]>([]);
 	const [contas, setContas] = useState<any[]>([]);
+	const [grupos, setGrupos] = useState<Grupo[]>([]);
+	// Meses (AAAA-MM) já lançados no grupo, por assinatura
+	const [lancados, setLancados] = useState<Record<string, string[]>>({});
 	const [aba, setAba] = useState<"TODAS" | TipoAssinatura>("TODAS");
 	const [form, setForm] = useState<Partial<Assinatura> | null>(null);
 	const [pagando, setPagando] = useState<{ a: Assinatura; mesRef: string } | null>(null);
@@ -83,25 +107,41 @@ export default function Assinaturas() {
 			} = await supabase.auth.getUser();
 			if (!user) return;
 			setUserId(user.id);
-			const [lista, tx, cts, crt, cnt] = await Promise.all([
+			// Lança no grupo os meses que faltam das assinaturas divididas em grupo
+			const novos = await assinaturasService.gerarLancamentosDeGrupo(user.id).catch((e) => {
+				console.warn("[Assinaturas] Lançamento automático no grupo:", e?.message || e);
+				return [] as string[];
+			});
+			if (novos.length) {
+				notificacoesService.avisarDivisaoVinculados(novos);
+				toast.success(`${novos.length} mês(es) lançado(s) no grupo.`, { id: "assinaturas-grupo" });
+			}
+			const [lista, tx, cts, crt, cnt, grp, lanc] = await Promise.all([
 				assinaturasService.listar(user.id),
 				assinaturasService.extratoRecente(user.id),
 				financeService.getContatos(user.id).catch(() => []),
 				financeService.getCartoes(user.id).catch(() => []),
 				financeService.getContasBancarias(user.id).catch(() => []),
+				despesasCompartilhadasService.getGrupos(user.id).catch(() => [] as Grupo[]),
+				assinaturasService.mesesLancadosNoGrupo(user.id).catch(() => ({}) as Record<string, string[]>),
 			]);
+			setGrupos(grp || []);
+			setLancados(lanc || {});
 			setAssinaturas(lista.assinaturas);
 			setPagamentos(lista.pagamentos);
-			setExtrato(tx);
+			// Aba pessoal (PF): contas da empresa (empresa_id) e os lançamentos delas ficam de fora
+			const contasEmpresa = new Set((cnt || []).filter((c: any) => c.empresa_id).map((c: any) => c.id));
+			setExtrato(tx.filter((t) => !t.conta_id || !contasEmpresa.has(t.conta_id)));
 			setContatos(cts || []);
 			setCartoes(crt || []);
-			setContas(cnt || []);
+			setContas((cnt || []).filter((c: any) => !c.empresa_id));
 		} catch (e: any) {
 			const msg = String(e?.message || "");
 			toast.error(
 				/assinatura/i.test(msg) && /exist|relation|schema/i.test(msg)
 					? "A tabela de assinaturas ainda não existe: rode a seção 22 do ajustes_supabase.sql no Supabase."
 					: msg || "Não foi possível carregar as assinaturas.",
+				{ id: "assinaturas-erro" },
 			);
 		} finally {
 			setLoading(false);
@@ -124,8 +164,12 @@ export default function Assinaturas() {
 			const pags = pagamentos.filter((p) => p.assinatura_id === a.id);
 			const pagoEm = (ref: string) => pags.find((p) => p.competencia.slice(0, 7) === ref) || null;
 			const s: Situacao = { pendentes: [], atrasados: [], pagoNoMes: null, proximoVenc: null, sugestao: null, cobrancaMes: null, ultimaCobranca: null };
-			if (a.tipo === "MINHA") {
-				const cobrancas = extrato.filter((t) => lancamentoEhDaAssinatura(a, t));
+			if (a.tipo === "GRUPO") {
+				// O acerto é feito no grupo (Devedores); aqui só mostra se o mês já foi lançado
+			} else if (a.tipo === "MINHA") {
+				// Pelo nome no extrato ou ligado à mão (ex.: no Importador, com a categoria Assinaturas)
+				const ligados = new Set(pags.map((p) => p.transacao_id).filter(Boolean) as string[]);
+				const cobrancas = extrato.filter((t) => ligados.has(t.id) || lancamentoEhDaAssinatura(a, t));
 				s.ultimaCobranca = cobrancas[0] || null;
 				s.cobrancaMes = cobrancas.find((t) => t.data.slice(0, 7) === mesAtual) || null;
 			} else if (a.ativa) {
@@ -149,7 +193,7 @@ export default function Assinaturas() {
 				const ref = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 				if (!cobraNoMes(a, ref)) continue;
 				const venc = vencimentoNoMes(a, ref);
-				if (venc >= hoje || (a.tipo !== "MINHA" && !pagoEm(ref) && ref === mesAtual)) {
+				if (venc >= hoje || (a.tipo !== "MINHA" && a.tipo !== "GRUPO" && !pagoEm(ref) && ref === mesAtual)) {
 					s.proximoVenc = venc;
 					break;
 				}
@@ -163,9 +207,12 @@ export default function Assinaturas() {
 	const soma = (tipo: TipoAssinatura) => ativas.filter((a) => a.tipo === tipo).reduce((s, a) => s + valorMensal(a), 0);
 	const emAberto = (tipo: TipoAssinatura) =>
 		ativas.filter((a) => a.tipo === tipo).reduce((s, a) => s + (situacoes.get(a.id)?.pendentes.length || 0) * Number(a.valor), 0);
-	const recebo = soma("RECEBER");
-	const pagoPessoas = soma("PAGAR");
-	const minhas = soma("MINHA");
+	// Assinaturas de grupo entram nos totais pela sua parte
+	const doGrupo = ativas.filter((a) => a.tipo === "GRUPO").map((a) => ({ a, c: contaDoGrupo(a, grupos.find((g) => g.id === a.grupo_id)) }));
+	const fator = (a: Assinatura) => (a.periodicidade === "ANUAL" ? 1 / 12 : 1);
+	const recebo = soma("RECEBER") + doGrupo.filter((x) => x.c.euPago).reduce((t, x) => t + x.c.outros * fator(x.a), 0);
+	const pagoPessoas = soma("PAGAR") + doGrupo.filter((x) => !x.c.euPago).reduce((t, x) => t + x.c.minhaParte * fator(x.a), 0);
+	const minhas = soma("MINHA") + doGrupo.filter((x) => x.c.euPago).reduce((t, x) => t + valorMensal(x.a), 0);
 
 	const detectadas: AssinaturaDetectada[] = useMemo(
 		() => detectarAssinaturas(extrato, assinaturas).filter((d) => !ignoradas.includes(d.chave)),
@@ -192,7 +239,8 @@ export default function Assinaturas() {
 
 	const apagar = async (a: Assinatura) => {
 		if (!userId) return;
-		if (!window.confirm(`Apagar "${a.nome}"?\n\nO histórico de pagamentos dela também sai. Os lançamentos do extrato continuam lá.\n\nSe só parou de cobrar, use "Encerrar".`)) return;
+		const extra = a.tipo === "GRUPO" ? " Os meses já lançados no grupo continuam lá." : "";
+		if (!window.confirm(`Apagar "${a.nome}"?\n\nO histórico de pagamentos dela também sai. Os lançamentos do extrato continuam lá.${extra}\n\nSe só parou de cobrar, use "Encerrar".`)) return;
 		try {
 			await assinaturasService.apagar(userId, a.id);
 			toast.success("Assinatura apagada.");
@@ -278,7 +326,7 @@ export default function Assinaturas() {
 			<div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
 				<Kpi titulo="Me pagam por mês" valor={recebo} cor="text-emerald-600 dark:text-emerald-400" detalhe={emAberto("RECEBER") ? `${brl(emAberto("RECEBER"))} em aberto` : "tudo em dia"} />
 				<Kpi titulo="Pago a pessoas" valor={pagoPessoas} cor="text-rose-600 dark:text-rose-400" detalhe={emAberto("PAGAR") ? `${brl(emAberto("PAGAR"))} em aberto` : "tudo em dia"} />
-				<Kpi titulo="No meu cartão/conta" valor={minhas} cor="text-violet-600 dark:text-violet-400" detalhe={`${ativas.filter((a) => a.tipo === "MINHA").length} assinatura(s)`} />
+				<Kpi titulo="No meu cartão/conta" valor={minhas} cor="text-violet-600 dark:text-violet-400" detalhe={`${ativas.filter((a) => a.tipo === "MINHA").length + doGrupo.filter((x) => x.c.euPago).length} assinatura(s)`} />
 				<Kpi titulo="Custo real por mês" valor={pagoPessoas + minhas - recebo} cor="text-slate-800 dark:text-slate-100" detalhe="o que você paga menos o que te pagam" />
 			</div>
 
@@ -296,7 +344,8 @@ export default function Assinaturas() {
 								<div className="flex-1 min-w-0">
 									<p className="text-xs font-black text-slate-800 dark:text-slate-100 truncate">{d.descricao}</p>
 									<p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
-										{brl(d.valor)} · última {ddmm(d.ultimaData)} · {d.meses > 1 ? `${d.meses} meses` : "serviço de assinatura"}
+										{brl(d.valor)} · última {ddmm(d.ultimaData)} · {d.meses > 1 ? `${d.meses} meses` : "1 cobrança"}
+										{d.porCategoria ? ` · categoria ${d.categoria || "Assinaturas"}` : d.conhecida ? " · serviço de assinatura" : " · mesmo valor todo mês"}
 										{d.cartao_id && nomeCartao(d.cartao_id) ? ` · ${nomeCartao(d.cartao_id)}` : ""}
 									</p>
 								</div>
@@ -314,7 +363,7 @@ export default function Assinaturas() {
 
 			{/* ABAS */}
 			<div className="flex bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-x-auto gap-1">
-				{(["TODAS", "RECEBER", "PAGAR", "MINHA"] as const).map((t) => (
+				{(["TODAS", "RECEBER", "PAGAR", "MINHA", "GRUPO"] as const).map((t) => (
 					<button
 						key={t}
 						onClick={() => setAba(t)}
@@ -345,7 +394,9 @@ export default function Assinaturas() {
 							pagamentos={pagamentos.filter((p) => p.assinatura_id === a.id)}
 							rateio={assinaturas.filter((x) => x.vinculada_id === a.id && x.ativa)}
 							vinculada={assinaturas.find((x) => x.id === a.vinculada_id) || null}
-							origem={a.tipo === "MINHA" ? nomeCartao(a.cartao_id) || nomeConta(a.conta_id) : null}
+							origem={a.tipo === "MINHA" || a.tipo === "GRUPO" ? nomeCartao(a.cartao_id) || nomeConta(a.conta_id) : null}
+							grupo={grupos.find((g) => g.id === a.grupo_id)}
+							lancados={lancados[a.id] || []}
 							onEditar={() => setForm(a)}
 							onApagar={() => apagar(a)}
 							onAtiva={() => alternarAtiva(a)}
@@ -365,6 +416,7 @@ export default function Assinaturas() {
 					contatos={contatos}
 					cartoes={cartoes}
 					contas={contas}
+					grupos={grupos}
 					minhas={assinaturas.filter((x) => x.tipo === "MINHA" && x.id !== form.id)}
 					onFechar={() => setForm(null)}
 					onSalvo={() => {
@@ -412,6 +464,8 @@ function CartaoAssinatura(props: {
 	rateio: Assinatura[];
 	vinculada: Assinatura | null;
 	origem: string | null;
+	grupo?: Grupo;
+	lancados: string[];
 	onEditar: () => void;
 	onApagar: () => void;
 	onAtiva: () => void;
@@ -420,7 +474,8 @@ function CartaoAssinatura(props: {
 	onDesmarcar: (p: PagamentoAssinatura) => void;
 	onAtualizarValor: (v: number) => void;
 }) {
-	const { a, s, pagamentos, rateio, vinculada, origem } = props;
+	const { a, s, pagamentos, rateio, vinculada, origem, grupo, lancados } = props;
+	const g = a.tipo === "GRUPO" ? contaDoGrupo(a, grupo) : null;
 	const tipo = TIPOS[a.tipo];
 	const Icone = tipo.icone;
 	const recorrencia = a.periodicidade === "ANUAL" ? `todo ano, ${a.dia_vencimento}/${MESES[(a.mes_anual || 1) - 1]}` : `todo dia ${String(a.dia_vencimento).padStart(2, "0")}`;
@@ -441,7 +496,15 @@ function CartaoAssinatura(props: {
 
 	let status: { texto: string; cls: string };
 	if (!a.ativa) status = { texto: "Encerrada", cls: "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400" };
-	else if (a.tipo === "MINHA") {
+	else if (a.tipo === "GRUPO") {
+		status = !grupo
+			? { texto: "Grupo não encontrado", cls: "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300" }
+			: lancados.includes(mesAtualISO())
+				? { texto: `Lançada no grupo (${nomeMes(mesAtualISO())})`, cls: "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300" }
+				: s.proximoVenc
+					? { texto: `Próximo lançamento ${ddmm(s.proximoVenc)}`, cls: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300" }
+					: { texto: "Sem lançamento previsto", cls: "bg-slate-100 text-slate-500 dark:bg-slate-800" };
+	} else if (a.tipo === "MINHA") {
 		status = s.cobrancaMes
 			? { texto: `Cobrada em ${ddmm(s.cobrancaMes.data)}`, cls: "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300" }
 			: s.proximoVenc
@@ -480,8 +543,19 @@ function CartaoAssinatura(props: {
 						{a.tipo === "RECEBER" && `${a.pessoa_nome || "Alguém"} te paga · `}
 						{a.tipo === "PAGAR" && `Você paga ${a.pessoa_nome || "alguém"} · `}
 						{a.tipo === "MINHA" && origem && `${origem} · `}
+						{a.tipo === "GRUPO" && `${grupo?.nome || "Grupo"} · ${g?.euPago ? "você paga" : `${g?.pagador || "alguém"} paga`} · `}
 						{recorrencia}
 					</p>
+					{g && grupo && (
+						<p className="text-[11px] font-bold mt-0.5 truncate">
+							<span className="text-slate-500 dark:text-slate-400">sua parte {brl(g.minhaParte)}</span>
+							{g.euPago ? (
+								<span className="text-emerald-600 dark:text-emerald-400"> · o grupo te deve {brl(g.outros)}</span>
+							) : (
+								<span className="text-rose-600 dark:text-rose-400"> · você deve a {g.pagador}</span>
+							)}
+						</p>
+					)}
 				</div>
 				<div className="text-right shrink-0">
 					<p className={`text-lg font-black ${tipo.cor}`}>{brl(a.valor)}</p>
@@ -522,7 +596,25 @@ function CartaoAssinatura(props: {
 				</div>
 			)}
 
-			{a.tipo !== "MINHA" && historico.length > 0 && (
+			{a.tipo === "GRUPO" && historico.length > 0 && (
+				<div className="flex flex-wrap gap-1.5">
+					{historico.map((ref) => {
+						const ok = lancados.includes(ref);
+						return (
+							<span
+								key={ref}
+								title={ok ? `${nomeMes(ref)} lançado no grupo` : `${nomeMes(ref)} ainda não lançado`}
+								className={`text-[10px] font-black px-2 py-1 rounded-lg ${
+									ok ? "bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+								}`}>
+								{ok ? "✓" : "·"} {nomeMes(ref)}
+							</span>
+						);
+					})}
+				</div>
+			)}
+
+			{a.tipo !== "MINHA" && a.tipo !== "GRUPO" && historico.length > 0 && (
 				<div className="flex flex-wrap gap-1.5">
 					{historico.map((ref) => {
 						const p = pagamentos.find((x) => x.competencia.slice(0, 7) === ref);
@@ -582,6 +674,7 @@ function FormAssinatura(props: {
 	contatos: any[];
 	cartoes: any[];
 	contas: any[];
+	grupos: Grupo[];
 	minhas: Assinatura[];
 	onFechar: () => void;
 	onSalvo: () => void;
@@ -603,6 +696,39 @@ function FormAssinatura(props: {
 	const [observacao, setObservacao] = useState(inicial.observacao || "");
 	const [salvando, setSalvando] = useState(false);
 
+	// GRUPO: grupo, quem paga a conta e a parte de cada um
+	const [grupoId, setGrupoId] = useState(inicial.grupo_id || props.grupos[0]?.id || "");
+	const grupo = props.grupos.find((g) => g.id === grupoId);
+	const membros = grupo?.membros || [];
+	const [pagadorId, setPagadorId] = useState(inicial.grupo_pagador_id || "");
+	const [partes, setPartes] = useState<Record<string, string>>({});
+	const [fora, setFora] = useState<string[]>([]);
+	const euMembro = membros.find((m) => m.is_user);
+	const pagadorEfetivo = membros.find((m) => m.id === pagadorId) || euMembro;
+	const euPagoNoGrupo = tipo !== "GRUPO" || !pagadorEfetivo || Boolean(pagadorEfetivo.is_user);
+
+	// Ao trocar de grupo: carrega a divisão salva (se for o mesmo grupo) ou divide igual
+	useEffect(() => {
+		if (!grupo) return;
+		const salva = grupo.id === inicial.grupo_id ? inicial.grupo_divisao || [] : [];
+		if (salva.length) {
+			setFora(grupo.membros!.filter((m) => !salva.some((d) => d.id === m.id)).map((m) => m.id));
+			setPartes(Object.fromEntries(salva.map((d) => [d.id, Number(d.valor).toLocaleString("pt-BR", { minimumFractionDigits: 2 })])));
+		} else {
+			setFora([]);
+			setPartes({});
+		}
+		if (!grupo.membros!.some((m) => m.id === pagadorId)) setPagadorId(grupo.id === inicial.grupo_id && inicial.grupo_pagador_id ? inicial.grupo_pagador_id : grupo.membros!.find((m) => m.is_user)?.id || "");
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [grupoId, props.grupos]);
+
+	const totalGrupo = lerMoeda(valor);
+	const dentro = membros.filter((m) => !fora.includes(m.id));
+	const personalizado = dentro.some((m) => partes[m.id] !== undefined && partes[m.id] !== "");
+	const igualPorPessoa = dentro.length ? totalGrupo / dentro.length : 0;
+	const valorDe = (id: string) => (personalizado && partes[id] !== undefined && partes[id] !== "" ? lerMoeda(partes[id]) : igualPorPessoa);
+	const somaPartes = dentro.reduce((t, m) => t + valorDe(m.id), 0);
+
 	const salvar = async () => {
 		const v = lerMoeda(valor);
 		const d = Number(dia);
@@ -610,7 +736,13 @@ function FormAssinatura(props: {
 		if (!(v > 0)) return toast.error("Informe o valor.");
 		if (!(d >= 1 && d <= 31)) return toast.error("Informe o dia (1 a 31).");
 		const contato = props.contatos.find((c) => c.id === contatoId);
-		if (tipo !== "MINHA" && !contato && !pessoaNome.trim()) return toast.error("Quem paga ou recebe?");
+		if ((tipo === "RECEBER" || tipo === "PAGAR") && !contato && !pessoaNome.trim()) return toast.error("Quem paga ou recebe?");
+		if (tipo === "GRUPO") {
+			if (!grupo) return toast.error("Escolha o grupo.");
+			if (dentro.length === 0) return toast.error("Marque quem divide a conta.");
+			if (personalizado && Math.abs(somaPartes - v) > 0.05) return toast.error(`As partes somam ${brl(somaPartes)}, mas a conta é ${brl(v)}.`);
+		}
+		const comCartao = tipo === "MINHA" || (tipo === "GRUPO" && euPagoNoGrupo);
 		setSalvando(true);
 		try {
 			await assinaturasService.salvar(
@@ -622,12 +754,23 @@ function FormAssinatura(props: {
 					dia_vencimento: d,
 					periodicidade,
 					mes_anual: periodicidade === "ANUAL" ? Number(mesAnual) : null,
-					contato_id: tipo !== "MINHA" ? contato?.id || null : null,
-					pessoa_nome: tipo !== "MINHA" ? contato?.nome || pessoaNome.trim() : null,
-					cartao_id: tipo === "MINHA" && origem.startsWith("C:") ? origem.slice(2) : null,
-					conta_id: tipo === "MINHA" && origem.startsWith("B:") ? origem.slice(2) : null,
-					chave_extrato: tipo === "MINHA" ? chave.trim() || nome.trim() : null,
-					vinculada_id: tipo !== "MINHA" ? vinculada || null : null,
+					contato_id: tipo === "RECEBER" || tipo === "PAGAR" ? contato?.id || null : null,
+					pessoa_nome: tipo === "RECEBER" || tipo === "PAGAR" ? contato?.nome || pessoaNome.trim() : null,
+					cartao_id: comCartao && origem.startsWith("C:") ? origem.slice(2) : null,
+					conta_id: comCartao && origem.startsWith("B:") ? origem.slice(2) : null,
+					// Mantém os nomes aprendidos do extrato mesmo nos tipos que não mostram o campo
+					chave_extrato: comCartao ? chave.trim() || nome.trim() : inicial.chave_extrato || null,
+					vinculada_id: tipo === "RECEBER" || tipo === "PAGAR" ? vinculada || null : null,
+					...(tipo === "GRUPO"
+						? {
+								grupo_id: grupoId,
+								grupo_pagador_id: pagadorEfetivo?.id || null,
+								// Todos dentro e divisão igual: não guarda lista (quem entrar no grupo depois também divide)
+								grupo_divisao: !personalizado && fora.length === 0 ? null : dentro.map((m) => ({ id: m.id, valor: Math.round(valorDe(m.id) * 100) / 100 })),
+							}
+						: inicial.grupo_id
+							? { grupo_id: null, grupo_pagador_id: null, grupo_divisao: null }
+							: {}),
 					inicio,
 					observacao: observacao.trim() || null,
 				},
@@ -652,7 +795,7 @@ function FormAssinatura(props: {
 					</button>
 				</div>
 
-				<div className="grid grid-cols-3 gap-2">
+				<div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
 					{(Object.keys(TIPOS) as TipoAssinatura[]).map((t) => {
 						const I = TIPOS[t].icone;
 						return (
@@ -676,7 +819,7 @@ function FormAssinatura(props: {
 						<input value={nome} onChange={(e) => setNome(e.target.value)} placeholder="Ex.: Google One, Spotify Família" className={campo} />
 					</label>
 
-					{tipo !== "MINHA" && (
+					{(tipo === "RECEBER" || tipo === "PAGAR") && (
 						<label className="col-span-2">
 							<span className={rotulo}>{tipo === "RECEBER" ? "Quem te paga" : "Quem você paga"}</span>
 							<select value={contatoId} onChange={(e) => setContatoId(e.target.value)} className={campo}>
@@ -720,12 +863,95 @@ function FormAssinatura(props: {
 						</label>
 					) : (
 						<label>
-							<span className={rotulo}>{tipo === "MINHA" ? "Desde" : "Contar a partir de"}</span>
+							<span className={rotulo}>{tipo === "MINHA" ? "Desde" : tipo === "GRUPO" ? "Lançar no grupo a partir de" : "Contar a partir de"}</span>
 							<input type="date" value={inicio} onChange={(e) => setInicio(e.target.value)} className={campo} />
 						</label>
 					)}
 
-					{tipo === "MINHA" ? (
+					{tipo === "GRUPO" && (
+						<div className="col-span-2 space-y-3 rounded-2xl border border-sky-200 dark:border-sky-500/30 bg-sky-50/50 dark:bg-sky-500/5 p-3">
+							{props.grupos.length === 0 ? (
+								<p className="text-xs font-semibold text-slate-500">Você ainda não tem grupos. Crie um em Devedores → Grupos.</p>
+							) : (
+								<>
+									<div className="grid grid-cols-2 gap-3">
+										<label>
+											<span className={rotulo}>Grupo</span>
+											<select value={grupoId} onChange={(e) => setGrupoId(e.target.value)} className={campo}>
+												{props.grupos.map((g) => (
+													<option key={g.id} value={g.id}>
+														{g.nome}
+													</option>
+												))}
+											</select>
+										</label>
+										<label>
+											<span className={rotulo}>Quem paga a conta</span>
+											<select value={pagadorEfetivo?.id || ""} onChange={(e) => setPagadorId(e.target.value)} className={campo}>
+												{membros.map((m) => (
+													<option key={m.id} value={m.id}>
+														{m.is_user ? "Eu" : m.nome}
+													</option>
+												))}
+											</select>
+										</label>
+									</div>
+									<div>
+										<div className="flex items-center justify-between mb-1">
+											<span className={rotulo}>Quem divide</span>
+											{personalizado && (
+												<button type="button" onClick={() => setPartes({})} className="text-[10px] font-black text-sky-700 dark:text-sky-300 hover:underline cursor-pointer">
+													Dividir igual
+												</button>
+											)}
+										</div>
+										<div className="space-y-1.5">
+											{membros.map((m) => {
+												const marcado = !fora.includes(m.id);
+												return (
+													<div key={m.id} className="flex items-center gap-2">
+														<label className="flex-1 flex items-center gap-2 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer min-w-0">
+															<input
+																type="checkbox"
+																checked={marcado}
+																onChange={() => setFora(marcado ? [...fora, m.id] : fora.filter((x) => x !== m.id))}
+															/>
+															<span className="truncate">{m.is_user ? "Eu" : m.nome}</span>
+														</label>
+														{marcado && (
+															<InputMoeda
+																value={partes[m.id] ?? (igualPorPessoa ? igualPorPessoa.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "")}
+																onChange={(txt) => {
+																	const novas = { ...partes, [m.id]: txt };
+																	// Com 2 pessoas, a outra fica com o resto
+																	if (dentro.length === 2) {
+																		const outro = dentro.find((x) => x.id !== m.id)!;
+																		novas[outro.id] = Math.max(0, totalGrupo - lerMoeda(txt)).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+																	}
+																	setPartes(novas);
+																}}
+																className={`${campo} !w-28 !py-1.5 text-right`}
+															/>
+														)}
+													</div>
+												);
+											})}
+										</div>
+										{personalizado && Math.abs(somaPartes - totalGrupo) > 0.05 && (
+											<p className="text-[11px] font-bold text-rose-600 mt-1">
+												As partes somam {brl(somaPartes)} de {brl(totalGrupo)}.
+											</p>
+										)}
+									</div>
+									<p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
+										Todo mês, no dia {dia || "?"}, a despesa entra sozinha no grupo {grupo?.nome} com a parte de cada um. É só abrir Assinaturas ou Devedores.
+									</p>
+								</>
+							)}
+						</div>
+					)}
+
+					{tipo === "MINHA" || (tipo === "GRUPO" && euPagoNoGrupo) ? (
 						<>
 							<label className="col-span-2">
 								<span className={rotulo}>Cobrada em</span>
@@ -754,10 +980,13 @@ function FormAssinatura(props: {
 							<label className="col-span-2">
 								<span className={rotulo}>Como aparece no extrato</span>
 								<input value={chave} onChange={(e) => setChave(e.target.value)} placeholder="Ex.: google one (um trecho da descrição)" className={campo} />
-								<span className="text-[11px] text-slate-400">Uso isso para achar a cobrança todo mês e avisar se o preço mudar.</span>
+								<span className="text-[11px] text-slate-400">
+									Uso isso para achar a cobrança todo mês e avisar se o preço mudar. Mais de um nome? Separe com | (ex.: claro s a | claro).
+								</span>
 							</label>
 						</>
 					) : (
+						tipo !== "GRUPO" &&
 						props.minhas.length > 0 && (
 							<label className="col-span-2">
 								<span className={rotulo}>É parte de qual assinatura sua? (opcional)</span>
@@ -780,7 +1009,7 @@ function FormAssinatura(props: {
 					</label>
 				</div>
 
-				{tipo !== "MINHA" && (
+				{(tipo === "RECEBER" || tipo === "PAGAR") && (
 					<p className="text-[11px] text-slate-400 font-semibold">
 						Os meses desde "contar a partir de" que ainda não foram marcados como pagos aparecem como atrasados.
 					</p>

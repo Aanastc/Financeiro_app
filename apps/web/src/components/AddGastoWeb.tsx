@@ -1,3 +1,5 @@
+import SeletorAssinatura from "./SeletorAssinatura";
+import { assinaturasService } from "../../../../packages/services/assinaturas.service";
 import SeletorCategoria from "./SeletorCategoria";
 import InputMoeda from "./InputMoeda";
 import { useState, useEffect } from "react";
@@ -33,6 +35,8 @@ export function AddGastoWeb({
 }: any) {
 	const [cartoes, setCartoes] = useState<any[]>([]);
 	const [contatos, setContatos] = useState<any[]>([]);
+	// Categoria Assinaturas: qual assinatura este gasto paga
+	const [assinaturaId, setAssinaturaId] = useState("");
 	const [contas, setContas] = useState<any[]>([]);
 	const [isAddCartaoOpen, setIsAddCartaoOpen] = useState(false);
 
@@ -128,11 +132,17 @@ export function AddGastoWeb({
 		if (parecidos.length > 0 && !window.confirm(`${textoAviso(parecidos.slice(0, 1))}\n\nLançar mesmo assim?`)) return;
 
 		try {
-			await financeService.addGasto(user.id, {
+			const tx: any = await financeService.addGasto(user.id, {
 				...form,
 				terceiro: form.terceiro,
 				contato_id: form.terceiro && form.contato_id ? form.contato_id : null,
 			});
+			if (assinaturaId) {
+				await assinaturasService
+					.vincularLancamento(user.id, { assinatura_id: assinaturaId, transacao_id: tx?.id || null, data: form.data, valor: valorNum, descricoes: [form.descricao] })
+					.catch((e) => console.warn("Não consegui ligar à assinatura:", e));
+				setAssinaturaId("");
+			}
 
 			setForm({
 				...form,
@@ -312,6 +322,16 @@ export function AddGastoWeb({
 								onChange={(nome) => setForm({ ...form, categoria: nome || "Outros" })}
 								className="w-full p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl font-bold text-slate-700 dark:text-slate-200 outline-none border border-slate-200 dark:border-slate-700 focus:border-rose-500 text-sm"
 							/>
+							<div className="sm:col-span-2 empty:hidden">
+								<SeletorAssinatura
+									categoria={form.categoria}
+									entrada={false}
+									descricao={form.descricao}
+									valor={parseFloat(String(form.valor).replace(/\./g, "").replace(",", ".")) || 0}
+									value={assinaturaId}
+									onChange={setAssinaturaId}
+								/>
+							</div>
 
 							<select
 								className="p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl font-bold text-slate-700 dark:text-slate-200 outline-none border border-slate-200 dark:border-slate-700 focus:border-rose-500 cursor-pointer text-sm"

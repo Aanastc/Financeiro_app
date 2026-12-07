@@ -123,12 +123,12 @@ export default function ListaPorData<T>({ itens, dataDe, resumo, renderItem, aca
 			)}
 			</div>
 			{quitados.length > 0 && (
-				<div className="mt-3 rounded-2xl border border-emerald-200/70 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/15">
+				<div className="mt-3 border-t border-emerald-200/70 dark:border-emerald-900/50">
 					<button
 						type="button"
 						onClick={() => setVerQuitados((v) => !v)}
 						aria-expanded={verQuitados || Boolean(abrirTodos)}
-						className="w-full flex items-center gap-2 px-4 py-3 text-left cursor-pointer">
+						className="w-full flex items-center gap-2 my-2 px-3 py-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/50 text-left cursor-pointer">
 						<CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
 						<span className="flex-1 text-xs font-black text-emerald-800 dark:text-emerald-300">
 							Quitados · {totalQuitados} {totalQuitados === 1 ? "item" : "itens"}
@@ -137,7 +137,8 @@ export default function ListaPorData<T>({ itens, dataDe, resumo, renderItem, aca
 						<ChevronDown size={15} className={`text-emerald-600 transition-transform ${verQuitados || abrirTodos ? "rotate-180" : ""}`} />
 					</button>
 					{(verQuitados || abrirTodos) && (
-						<div className="px-4 pb-2 divide-y divide-emerald-100 dark:divide-emerald-900/40">{quitados.map((g) => renderGrupo(g, true))}</div>
+						// Sem recuo lateral: as colunas continuam alinhadas com o cabeçalho da lista
+						<div className="divide-y divide-slate-100 dark:divide-slate-800">{quitados.map((g) => renderGrupo(g, true))}</div>
 					)}
 				</div>
 			)}

@@ -22,7 +22,8 @@ import { despesasCompartilhadasService } from "../../../../packages/services/des
 import type { Grupo } from "../../../../packages/services/despesas-compartilhadas.service";
 import toast from "react-hot-toast";
 import { notificarDivisaoPorEmail, EMAIL_DIVISAO_ATIVO } from "../../../../packages/services/convite.service";
-import { dataLocalISO, hojeISO } from "../../../../packages/utils/datas";
+import { dataLocalISO, diaNoMes, hojeISO } from "../../../../packages/utils/datas";
+import { assinaturasService, type Assinatura } from "../../../../packages/services/assinaturas.service";
 import { procurarParecidos, textoAviso } from "../lib/duplicados";
 import SeletorLancamentoExtrato from "./divisao/SeletorLancamentoExtrato";
 
@@ -112,6 +113,9 @@ export default function AddSplitDespesaModal({
 	const [avisarPorEmail, setAvisarPorEmail] = useState(true);
 	const [diaDoMes, setDiaDoMes] = useState<number>(1);
 	const [mesesRecorrencia, setMesesRecorrencia] = useState<number>(12);
+	// Grupo + recorrente: vira assinatura do grupo ("" = criar uma nova)
+	const [assinaturasExistentes, setAssinaturasExistentes] = useState<Assinatura[]>([]);
+	const [assinaturaVinculoId, setAssinaturaVinculoId] = useState("");
 
 	const loadInitialData = async () => {
 		try {
@@ -124,7 +128,7 @@ export default function AddSplitDespesaModal({
 				user.user_metadata?.full_name || user.email?.split("@")[0] || "Você",
 			);
 
-			const [contatosRes, gruposRes, cartoesRes, contasRes] =
+			const [contatosRes, gruposRes, cartoesRes, contasRes, assinRes] =
 				await Promise.all([
 					supabase
 						.from("contatos")
@@ -134,7 +138,13 @@ export default function AddSplitDespesaModal({
 					despesasCompartilhadasService.getGrupos(user.id),
 					financeService.getCartoes(user.id).catch(() => []),
 					financeService.getContasBancarias(user.id).catch(() => []),
+					assinaturasService.listar(user.id).catch(() => null),
 				]);
+
+			// Assinaturas que ainda não estão ligadas a um grupo (ex.: internet cadastrada como "no meu cartão")
+			setAssinaturasExistentes(
+				(assinRes?.assinaturas || []).filter((a) => a.ativa && (a.tipo === "MINHA" || (a.tipo === "GRUPO" && !a.grupo_id))),
+			);
 
 			const cList = contatosRes.data || [];
 			setContatos(cList);
@@ -492,19 +502,53 @@ export default function AddSplitDespesaModal({
 				// Total que os outros membros devem
 				const consumoDosOutros = valorTotal - meuConsumo;
 
-				const iteracoesGrupo = isRecorrente ? mesesRecorrencia : 1;
+				// Recorrente no grupo = assinatura do grupo: lança este mês agora e os
+				// próximos entram sozinhos todo mês (até encerrar em Assinaturas)
+				let assinaturaId: string | null = null;
+				if (isRecorrente) {
+					const existente = assinaturasExistentes.find((a) => a.id === assinaturaVinculoId);
+					const divisaoIgualTodos = metodoDivisao === "IGUAL" && participantesGrupo.every((p) => p.selecionado);
+					assinaturaId = await assinaturasService.salvar(
+						userId,
+						{
+							tipo: "GRUPO",
+							valor: valorTotal,
+							dia_vencimento: diaDoMes,
+							periodicidade: "MENSAL",
+							mes_anual: null,
+							inicio: `${data.slice(0, 7)}-01`,
+							ativa: true,
+							contato_id: null,
+							pessoa_nome: null,
+							vinculada_id: null,
+							grupo_id: grupoId,
+							grupo_pagador_id: pagadorGrupoId,
+							grupo_divisao: divisaoIgualTodos ? null : calculoMembrosGrupo.map((m) => ({ id: m.id, valor: m.valorDevido })),
+							...(existente
+								? {}
+								: {
+										nome: descricao,
+										chave_extrato: vocePagou ? descricao : null,
+										cartao_id: vocePagou && formaPagamento === "CARTAO" ? cartaoId || null : null,
+										conta_id: vocePagou && formaPagamento === "CONTA" ? contaId || null : null,
+										observacao: nota.trim() || null,
+									}),
+						},
+						existente?.id,
+					);
+				}
+
+				const iteracoesGrupo = 1;
 				const txsToInsertGrupo: any[] = [];
+				const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 
 				for (let m = 0; m < iteracoesGrupo; m++) {
 					let dataFinal = data;
 					let sufixoDesc = "";
 
 					if (isRecorrente) {
-						const baseDate = new Date(data + "T12:00:00");
-						const targetDate = new Date(baseDate.getFullYear(), baseDate.getMonth() + m, diaDoMes);
-						dataFinal = dataLocalISO(targetDate);
-						const mesNome = targetDate.toLocaleDateString("pt-BR", { month: "short", year: "2-digit" });
-						sufixoDesc = ` (${mesNome})`;
+						dataFinal = diaNoMes(data.slice(0, 7), diaDoMes);
+						sufixoDesc = ` (${MESES_CURTOS[Number(dataFinal.slice(5, 7)) - 1]}/${dataFinal.slice(2, 4)})`;
 					}
 
 					const grupoMetadataComRec = {
@@ -512,8 +556,7 @@ export default function AddSplitDespesaModal({
 						recorrente: isRecorrente,
 						recorrencia_tipo: isRecorrente ? "MENSAL" : null,
 						recorrencia_dia: isRecorrente ? diaDoMes : null,
-						mes_numero: m + 1,
-						total_meses: iteracoesGrupo,
+						...(assinaturaId ? { assinatura_id: assinaturaId, competencia: `${dataFinal.slice(0, 7)}-01` } : { mes_numero: m + 1, total_meses: iteracoesGrupo }),
 					};
 
 					if (vocePagou) {
@@ -567,7 +610,9 @@ export default function AddSplitDespesaModal({
 				});
 			}
 
-			if (isRecorrente) {
+			if (isRecorrente && tipoDestino === "GRUPO") {
+				toast.success(`Lançado no grupo. Todo dia ${diaDoMes} o próximo mês entra sozinho (veja em Assinaturas).`);
+			} else if (isRecorrente) {
 				toast.success(`Assinatura recorrente programada para ${mesesRecorrencia} meses (todo dia ${diaDoMes})!`);
 			} else {
 				toast.success("Despesa dividida com sucesso!");
@@ -1393,7 +1438,10 @@ export default function AddSplitDespesaModal({
 								<input
 									type="checkbox"
 									checked={isRecorrente}
-									onChange={(e) => setIsRecorrente(e.target.checked)}
+									onChange={(e) => {
+										setIsRecorrente(e.target.checked);
+										if (e.target.checked && data) setDiaDoMes(Number(data.slice(8, 10)) || 1);
+									}}
 									className="sr-only peer"
 								/>
 								<div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-purple-600"></div>
@@ -1420,6 +1468,29 @@ export default function AddSplitDespesaModal({
 									</div>
 								</div>
 
+								{tipoDestino === "GRUPO" ? (
+								<div className="space-y-1">
+									<label className="text-[10px] font-black uppercase text-purple-700 dark:text-purple-300">
+										Assinatura
+									</label>
+									<select
+										value={assinaturaVinculoId}
+										onChange={(e) => {
+											setAssinaturaVinculoId(e.target.value);
+											const a = assinaturasExistentes.find((x) => x.id === e.target.value);
+											if (a) setDiaDoMes(a.dia_vencimento);
+										}}
+										className="w-full bg-white dark:bg-slate-900 border border-purple-300 dark:border-purple-800 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+									>
+										<option value="">Criar nova: {descricao.trim() || "esta despesa"}</option>
+										{assinaturasExistentes.map((a) => (
+											<option key={a.id} value={a.id}>
+												Ligar à {a.nome} ({Number(a.valor).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })})
+											</option>
+										))}
+									</select>
+								</div>
+								) : (
 								<div className="space-y-1">
 									<label className="text-[10px] font-black uppercase text-purple-700 dark:text-purple-300">
 										Duração da Recorrência
@@ -1435,6 +1506,12 @@ export default function AddSplitDespesaModal({
 										<option value={24}>24 meses (2 Anos)</option>
 									</select>
 								</div>
+								)}
+								{tipoDestino === "GRUPO" && (
+									<p className="sm:col-span-2 text-[11px] font-semibold text-purple-700/80 dark:text-purple-300/80">
+										Lança este mês agora e, todo dia {diaDoMes}, o próximo mês entra sozinho no grupo com a mesma divisão, até você encerrar em Assinaturas.
+									</p>
+								)}
 							</div>
 						)}
 					</div>
@@ -1448,6 +1525,8 @@ export default function AddSplitDespesaModal({
 							<Check size={18} />
 							{loading
 								? "SALVANDO..."
+								: isRecorrente && tipoDestino === "GRUPO"
+								? "SALVAR E REPETIR TODO MÊS NO GRUPO"
 								: isRecorrente
 								? `PROGRAMAR RECORRÊNCIA (${mesesRecorrencia} MESES)`
 								: "CONFIRMAR E REGISTRAR DIVISÃO"}

@@ -1,4 +1,5 @@
 import InputMoeda from "../../components/InputMoeda";
+import { chaveCategoria } from "../../../../../packages/utils/categorias";
 import { MOEDAS } from "../../../../../packages/services/moeda.service";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -151,8 +152,9 @@ function CategoryCreatableSelect({
 		c.toLowerCase().includes(currentSearch.toLowerCase().trim())
 	);
 
+	// Igual ignorando acento e singular/plural ("assinatura" já é "Assinaturas")
 	const exactMatch = availableCategories.some(
-		c => c.toLowerCase() === (isTyping ? search : value).toLowerCase().trim()
+		c => chaveCategoria(c) === chaveCategoria(isTyping ? search : value)
 	);
 
 	const handleSelect = (cat: string) => {
@@ -195,7 +197,7 @@ function CategoryCreatableSelect({
 							e.preventDefault();
 							if (isTyping && search.trim()) {
 								if (exactMatch) {
-									const exact = availableCategories.find(c => c.toLowerCase() === search.toLowerCase().trim());
+									const exact = availableCategories.find(c => chaveCategoria(c) === chaveCategoria(search));
 									handleSelect(exact || search.trim());
 								} else if (filtered.length > 0 && filtered[0].toLowerCase().startsWith(search.toLowerCase().trim())) {
 									handleSelect(filtered[0]);
@@ -317,6 +319,7 @@ export default function ImportadorWeb() {
 		isDuplicateWarning,
 		duplicateExistingDoc,
 		categorias,
+		assinaturas,
 		adicionarCategoria,
 		applyGlobalConta,
 		applyGlobalCartao,
@@ -1165,6 +1168,23 @@ export default function ImportadorWeb() {
 																			.map((d: any) => (
 																				<option key={d.id} value={d.id} className="bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100">
 																					Parcela de: {d.descricao}{d.instituicao ? ` (${d.instituicao})` : ""}
+																				</option>
+																			))}
+																	</select>
+																)}
+																{chaveCategoria(item.categoria) === "assinatura" && (item.tipo_transacao === "Gasto" || item.tipo_transacao === "Fatura" || item.tipo_transacao === "Entrada") && (
+																	<select
+																		className={`w-full border outline-none font-bold text-[11px] p-1.5 rounded-lg cursor-pointer ${item.assinatura_id ? "bg-violet-50 dark:bg-violet-950/30 border-violet-200 dark:border-violet-900/50 text-violet-800 dark:text-violet-300" : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500"}`}
+																		value={item.assinatura_id || ""}
+																		onChange={(e) => updateItem(item.id, "assinatura_id", e.target.value || undefined)}
+																		title="Marca o mês da assinatura como pago com esta linha e ensina o nome que vem no banco"
+																	>
+																		<option value="" className="bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100">Qual assinatura? (nenhuma)</option>
+																		{assinaturas
+																			.filter((a) => (item.tipo_transacao === "Entrada" ? a.tipo === "RECEBER" : a.tipo !== "RECEBER"))
+																			.map((a) => (
+																				<option key={a.id} value={a.id} className="bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100">
+																					🔁 {a.nome}{a.pessoa_nome ? ` · ${a.pessoa_nome}` : ""} ({Number(a.valor).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })})
 																				</option>
 																			))}
 																	</select>

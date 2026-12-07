@@ -42,6 +42,7 @@ import DetalhePessoa from "../../components/divisao/DetalhePessoa";
 import HistoricoDivisao from "../../components/divisao/HistoricoDivisao";
 import PagamentosParaConfirmar from "../../components/divisao/PagamentosParaConfirmar";
 import EditarLoteModal from "../../components/divisao/EditarLoteModal";
+import PagarPessoaModal from "../../components/divisao/PagarPessoaModal";
 import { montarPessoas, textoOrigens } from "../../lib/divisaoPessoas";
 import EditarLancamentoModal from "../../components/EditarLancamentoModal";
 import PedirTelefoneModal from "../../components/PedirTelefoneModal";
@@ -49,6 +50,8 @@ import CriarGrupoModal from "../../components/CriarGrupoModal";
 import { conviteService, telefoneWhatsApp } from "../../../../../packages/services/convite.service";
 import { exportarExcelGrupo, exportarExcelPessoa } from "../../lib/relatorioDivisao";
 import { hojeISO } from "../../../../../packages/utils/datas";
+import { assinaturasService } from "../../../../../packages/services/assinaturas.service";
+import { notificacoesService } from "../../../../../packages/services/notificacoes.service";
 
 export default function Devedores() {
 	const [userId, setUserId] = useState<string>("");
@@ -102,6 +105,8 @@ export default function Devedores() {
 	// Edição em lote (ex.: todas as compras de um vencimento)
 	const [loteEdicao, setLoteEdicao] = useState<{ itens: any[]; titulo: string } | null>(null);
 	// confirmandoAvisoId: o recebimento confirma um "Paguei" avisado pela outra pessoa
+	// "Paguei R$ X a fulano": um valor espalhado pelos itens que você deve
+	const [pagandoPessoa, setPagandoPessoa] = useState(false);
 	const [receberDe, setReceberDe] = useState<{ contato: { id: string; nome: string }; itemIds?: string[]; valorSugerido?: number; confirmandoAvisoId?: string } | null>(null);
 	const [initialGrupoIdForSplit, setInitialGrupoIdForSplit] = useState<
 		string | null
@@ -128,6 +133,13 @@ export default function Devedores() {
 			setUserName(
 				user.nome || user.email?.split("@")[0] || "Você",
 			);
+
+			// Assinaturas ligadas a grupo (ex.: internet): lança os meses que faltam antes de listar
+			const novosDoMes = await assinaturasService.gerarLancamentosDeGrupo(user.id).catch((e) => {
+				console.warn("[Devedores] Lançamento automático de assinaturas no grupo:", e?.message || e);
+				return [] as string[];
+			});
+			if (novosDoMes.length) notificacoesService.avisarDivisaoVinculados(novosDoMes);
 
 			const [devedoresData, contatosRes, transacoesRes, gruposRes, outrosMembrosRes] =
 				await Promise.all([
@@ -938,6 +950,7 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 						setReceberDe({ contato: { id: pessoaAberta.contato.id, nome: pessoaAberta.contato.nome }, itemIds, valorSugerido: valor })
 					}
 					onPagar={(item) => handleOpenPaymentModal(item.raw)}
+					onPagarVarios={() => setPagandoPessoa(true)}
 					onEditar={(id) => setEditandoId(id)}
 					onDesfazer={(id) => handleDesfazerPagamento(id)}
 					onAlternarOpcional={(item) => handleAlternarOpcional(item.raw, !item.opcional)}
@@ -1602,10 +1615,20 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 														? `${origens.length} itens compensados`
 														: "";
 											return (
-												<div className="py-3 flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_96px_96px_132px_196px] lg:items-center gap-3">
+												<div
+													className={`py-3 pl-3 -ml-3 border-l-[3px] rounded-r-xl ${
+														// Cor pelo sentido: verde = te devem (você pagou), vermelho = você deve
+														vocePagou ? "border-l-emerald-500/70 bg-emerald-500/[0.03]" : "border-l-rose-500/70 bg-rose-500/[0.03]"
+													} flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_96px_96px_132px_196px] lg:items-center gap-3`}>
 													<div className="flex items-start gap-3 min-w-0">
-														<div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0 mt-0.5">
-															<Receipt size={16} />
+														<div
+															title={vocePagou ? "Você pagou: te devem" : "Outra pessoa pagou: você deve"}
+															className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+																vocePagou
+																	? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400"
+																	: "bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400"
+															}`}>
+															{vocePagou ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
 														</div>
 														<div className="min-w-0">
 															<h4 className="font-bold text-[13px] text-slate-800 dark:text-slate-100 flex items-center gap-1.5 min-w-0">
@@ -2037,6 +2060,19 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 			)}
 
 			{/* 6. Modal de Pagamento / Settle Up */}
+			{pagandoPessoa && pessoaAberta && userId && (
+				<PagarPessoaModal
+					userId={userId}
+					contato={{ id: pessoaAberta.contato.id, nome: pessoaAberta.contato.nome }}
+					itens={pessoaAberta.itens.filter((i) => i.direcao === "PAGAR" && !i.quitado && !i.recusado)}
+					onClose={() => setPagandoPessoa(false)}
+					onSalvo={() => {
+						setPagandoPessoa(false);
+						loadAllData();
+					}}
+				/>
+			)}
+
 			{paymentModalOpen && (
 				<div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[120] flex items-center justify-center p-4">
 					<div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-6 space-y-5 border border-slate-100 dark:border-slate-800 shadow-2xl animate-in zoom-in-95 duration-150">

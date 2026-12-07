@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { chaveCategoria } from "../../../../packages/utils/categorias";
 import { Check, Loader2, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { supabase } from "../../../../packages/services/supabase";
@@ -15,7 +16,8 @@ import { supabase } from "../../../../packages/services/supabase";
  */
 
 const ehReceita = (t?: string | null) => /^(receita|entrada)/i.test(String(t || ""));
-const norm = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+// Ignora acento, maiúscula e singular/plural: "Assinatura" e "Assinaturas" são a mesma
+const norm = (t: string) => chaveCategoria(t);
 
 interface Props {
 	usuarioId?: string | null;

@@ -82,7 +82,7 @@ export const recebimentosDivisaoService = {
     const linhas = await buscarTodasPaginas<any>((de, ate) =>
       supabase
         .from("transacoes")
-        .select("id, data, valor, observacao, terceiro_pago")
+        .select("id, data, descricao, valor, observacao, terceiro_pago")
         .eq("usuario_id", usuarioId)
         .eq("contato_id", contatoId)
         .eq("terceiro", true)
@@ -224,6 +224,109 @@ export const recebimentosDivisaoService = {
       itensAtualizados++;
     }
     return { aplicado: centavos(valor - resta), sobra: resta, itensAtualizados };
+  },
+
+  /** O que você deve a uma pessoa e ainda está em aberto (mais antigos primeiro) */
+  async itensQueDevo(usuarioId: string, contatoId: string) {
+    const linhas = await buscarTodasPaginas<any>((de, ate) =>
+      supabase
+        .from("transacoes")
+        .select("id, data, descricao, valor, observacao, terceiro_pago")
+        .eq("usuario_id", usuarioId)
+        .eq("terceiro", false)
+        .eq("terceiro_pago", false)
+        .ilike("observacao", `%${contatoId}%`)
+        .order("data", { ascending: true })
+        .order("id")
+        .range(de, ate),
+    );
+    return linhas
+      .map((t) => {
+        const meta = lerMeta(t.observacao);
+        return {
+          id: t.id as string,
+          data: String(t.data).slice(0, 10),
+          descricao: String(meta.descricao_original || t.descricao || ""),
+          aberto: centavos(Math.max(0, Number(t.valor) - (Number(meta.valor_pago) || 0))),
+          meta,
+        };
+      })
+      .filter((t) => t.meta.parceria_credor_id === contatoId && t.aberto > 0 && t.meta.resposta_cobranca !== "recusada");
+  },
+
+  /**
+   * "Paguei R$ 563,90 ao Claudiney": abate o valor do que você deve a essa
+   * pessoa, dos vencimentos mais antigos para os mais novos (o último pode
+   * ficar parcial). Igual ao "Paguei" de um item, só que espalhado por vários.
+   * Considera o que já foi pago/abatido de cada item (valor_pago).
+   */
+  async registrarPagamentoFeito(
+    usuarioId: string,
+    p: {
+      contatoId: string;
+      valor: number;
+      data: string;
+      itemIds?: string[];
+      /** Em aberto que a tela mostra (já sem abatimentos só de cálculo): nunca paga além disso */
+      limites?: Record<string, number>;
+    },
+  ): Promise<{ aplicado: number; sobra: number; quitados: number; parciais: number }> {
+    let resta = centavos(p.valor);
+    if (!(resta > 0)) throw new Error("Valor do pagamento inválido.");
+    // Com itemIds (os itens que a tela mostra para a pessoa) busca exatamente eles
+    const linhas = await buscarTodasPaginas<any>((de, ate) => {
+      let q = supabase
+        .from("transacoes")
+        .select("id, data, valor, observacao, terceiro_pago")
+        .eq("usuario_id", usuarioId)
+        .eq("terceiro", false)
+        .eq("terceiro_pago", false);
+      q = p.itemIds?.length ? q.in("id", p.itemIds) : q.ilike("observacao", `%${p.contatoId}%`);
+      return q.order("data", { ascending: true }).order("id").range(de, ate);
+    });
+    const devo = linhas
+      .map((t) => {
+        const meta = lerMeta(t.observacao);
+        return { ...t, meta, aberto: centavos(Math.max(0, Number(t.valor) - (Number(meta.valor_pago) || 0))) };
+      })
+      .filter(
+        (t) =>
+          (p.itemIds?.length ? true : t.meta.parceria_credor_id === p.contatoId) &&
+          t.aberto > 0 &&
+          t.meta.resposta_cobranca !== "recusada",
+      );
+    const pagamentoId =
+      typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `pag_${Date.now()}`;
+    let quitados = 0;
+    let parciais = 0;
+    for (const t of devo) {
+      if (resta <= 0) break;
+      const limite = p.limites?.[t.id];
+      const usar = centavos(Math.min(resta, t.aberto, limite ?? Infinity));
+      if (usar <= 0) continue;
+      const valorPago = centavos((Number(t.meta.valor_pago) || 0) + usar);
+      const quitado = valorPago >= Number(t.valor) - 0.005;
+      const meta = {
+        ...t.meta,
+        pagamentos: [
+          ...(Array.isArray(t.meta.pagamentos) ? t.meta.pagamentos : []),
+          { valor: usar, data: p.data, pagamento_id: pagamentoId, valor_transferido: centavos(p.valor) },
+        ],
+        valor_pago: valorPago,
+        data_pagamento: p.data,
+        total: quitado,
+      };
+      const { error } = await supabase
+        .from("transacoes")
+        .update({ terceiro_pago: quitado, observacao: JSON.stringify(meta) })
+        .eq("id", t.id)
+        .eq("usuario_id", usuarioId);
+      if (error) throw error;
+      resta = centavos(resta - usar);
+      if (quitado) quitados++;
+      else parciais++;
+    }
+    return { aplicado: centavos(p.valor - resta), sobra: resta, quitados, parciais };
   },
 
   /**
