@@ -107,6 +107,8 @@ export default function AddSplitDespesaModal({
 	const [jaNoExtrato, setJaNoExtrato] = useState(false);
 	// Lançamento do extrato/fatura que é esta compra (só com "já está na minha fatura/extrato")
 	const [extratoTxId, setExtratoTxId] = useState<string | null>(null);
+	// Observação livre: aparece no lançamento para você e para quem divide com você
+	const [nota, setNota] = useState("");
 	const [avisarPorEmail, setAvisarPorEmail] = useState(true);
 	const [diaDoMes, setDiaDoMes] = useState<number>(1);
 	const [mesesRecorrencia, setMesesRecorrencia] = useState<number>(12);
@@ -381,6 +383,7 @@ export default function AddSplitDespesaModal({
 					contato_email: contatoSelecionado?.email || null,
 					contato_tem_conta: contatoTemContaNoApp,
 					criado_em: new Date().toISOString(),
+					...(nota.trim() ? { nota: nota.trim() } : {}),
 				};
 
 				const iteracoes = isRecorrente ? mesesRecorrencia : 1;
@@ -480,6 +483,7 @@ export default function AddSplitDespesaModal({
 					metodo_divisao: metodoDivisao,
 					participantes: participantesDetalhados,
 					criado_em: new Date().toISOString(),
+					...(nota.trim() ? { nota: nota.trim() } : {}),
 				};
 
 				// Minha cota de consumo no grupo
@@ -1333,6 +1337,20 @@ export default function AddSplitDespesaModal({
 								onChange={setExtratoTxId}
 							/>
 						)}
+					</div>
+
+					<div className="space-y-1.5">
+						<label className="text-[10px] font-black uppercase tracking-wider text-slate-400 dark:text-slate-500 ml-1">
+							Observação <span className="normal-case font-semibold">(opcional)</span>
+						</label>
+						<textarea
+							value={nota}
+							onChange={(e) => setNota(e.target.value)}
+							rows={2}
+							maxLength={500}
+							placeholder="Ex.: combinamos que ela paga quando receber o salário"
+							className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl px-4 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-emerald-500 resize-none"
+						/>
 					</div>
 
 					{EMAIL_DIVISAO_ATIVO && (

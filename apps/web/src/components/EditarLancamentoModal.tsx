@@ -57,6 +57,25 @@ const dividirIgual = (total: number, n: number) => {
 };
 
 /**
+ * Reparte `total` entre os incluídos: igual quando já estava igual (ou não há base),
+ * senão na mesma proporção de antes. Os centavos de arredondamento vão para o primeiro.
+ */
+const repartir = (lista: Participante[], ids: Set<string>, total: number, forcarIgual = false): Participante[] => {
+	const dentro = lista.filter((p) => ids.has(p.id));
+	if (!dentro.length || !(total > 0)) return lista;
+	const atuais = dentro.map((p) => lerValor(p.valor));
+	const soma = atuais.reduce((a, b) => a + b, 0);
+	const igual = forcarIgual || soma <= 0 || atuais.every((v) => Math.abs(v - atuais[0]) < 0.011);
+	let partes = igual ? dividirIgual(total, dentro.length) : atuais.map((v) => Math.floor(((v / soma) * total) * 100) / 100);
+	const diferenca = centavos(total - partes.reduce((a, b) => a + b, 0));
+	if (Math.abs(diferenca) >= 0.005) partes = partes.map((v, i) => (i === 0 ? centavos(v + diferenca) : v));
+	return lista.map((p) => {
+		const k = dentro.findIndex((x) => x.id === p.id);
+		return k >= 0 ? { ...p, valor: paraTexto(partes[k]) } : { ...p, valor: "0,00" };
+	});
+};
+
+/**
  * Edita um lançamento. Gasto/entrada comum: descrição, valor, data e categoria.
  * Divisão de contas (grupo ou com uma pessoa): também valor total da compra,
  * data da compra, vencimento, quem pagou e a parte de cada um. O valor do
@@ -70,6 +89,8 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 	const [valor, setValor] = useState("");
 	const [data, setData] = useState("");
 	const [categoriaId, setCategoriaId] = useState("");
+	// Observação livre (em divisões fica junto dos dados da divisão, no campo "nota")
+	const [nota, setNota] = useState("");
 	// Divisão
 	const [total, setTotal] = useState("");
 	const [dataCompra, setDataCompra] = useState("");
@@ -111,6 +132,7 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				setValor(paraTexto(Number(t.valor)));
 				setData(t.data);
 				setCategoriaId(t.categoria_id || "");
+				setNota(m ? (typeof m.nota === "string" ? m.nota : "") : String(t.observacao || ""));
 				const grupoNome = m?.grupo_nome ? ` [${m.grupo_nome}]` : "";
 				setDescricao(grupoNome && String(t.descricao || "").endsWith(grupoNome) ? String(t.descricao).slice(0, -grupoNome.length) : t.descricao || "");
 				setDataCompra(String(m?.data_compra || t.data || "").slice(0, 10));
@@ -120,9 +142,11 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				if (m && Array.isArray(m.participantes) && m.participantes.length >= 2) {
 					// Junta quem está na divisão com os outros membros do grupo (parte zero)
 					const doGrupo = grupos.find((g) => g.id === m.grupo_id)?.membros || [];
+					// Seu nome real (lançamentos antigos do assistente gravaram "Você")
+					const meuNomeGrupo = semVoce(doGrupo.find((mb) => mb.is_user)?.nome);
 					const lista: Participante[] = m.participantes.map((p: any) => ({
 						id: p.id,
-						nome: semVoce(p.nome) || "Participante",
+						nome: (p.is_user && (!semVoce(p.nome) || semVoce(p.nome) === "Você") ? meuNomeGrupo : semVoce(p.nome)) || semVoce(p.nome) || "Participante",
 						is_user: Boolean(p.is_user),
 						contato_id: p.contato_id || null,
 						valor: paraTexto(Number(p.valor_devido) || 0),
@@ -132,8 +156,15 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 							lista.push({ id: mb.id, nome: semVoce(mb.nome), is_user: Boolean(mb.is_user), contato_id: mb.contato_id || null, valor: "0,00" });
 						}
 					}
-					setParticipantes(lista);
-					setIncluidos(new Set(m.participantes.map((p: any) => p.id)));
+					// No grupo, o "valor da compra" é o deste lançamento (numa parcela, o da parcela)
+					const ids = new Set<string>(m.participantes.map((p: any) => p.id));
+					const somaPartes = centavos(lista.filter((p) => ids.has(p.id)).reduce((a, p) => a + lerValor(p.valor), 0));
+					const totalGrupo = Number(m.valor_total) || somaPartes || Number(t.valor) || 0;
+					setTotal(paraTexto(totalGrupo));
+					// Partes que não fecham com o total (lançamento antigo ou lido errado): reparte sozinho
+					const fecha = Math.abs(somaPartes - totalGrupo) <= 0.01;
+					setParticipantes(fecha ? lista : repartir(lista, ids, totalGrupo, m.metodo_divisao === "IGUAL" || !m.metodo_divisao));
+					setIncluidos(ids);
 					setPagadorId(m.pago_por_id || lista.find((p) => p.is_user)?.id || lista[0]?.id || "");
 				} else if (m) {
 					const voce = m.pago_por ? m.pago_por === "VOCE" : Boolean(t.terceiro);
@@ -211,7 +242,7 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				pago_por_nome: pagador.nome,
 				voce_pagou: euPaguei,
 				metodo_divisao: ativos.every((p) => Math.abs(lerValor(p.valor) - totalNum / ativos.length) < 0.011) ? "IGUAL" : "VALOR",
-				participantes: ativos.map((p) => ({ id: p.id, nome: p.is_user ? "Você" : p.nome, valor_devido: lerValor(p.valor), contato_id: p.contato_id || null, is_user: p.is_user })),
+				participantes: ativos.map((p) => ({ id: p.id, nome: p.nome, valor_devido: lerValor(p.valor), contato_id: p.contato_id || null, is_user: p.is_user })),
 			};
 			if (euPaguei) {
 				delete novoMeta.parceria_credor_id;
@@ -295,6 +326,13 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 
 		if (jaPago > update.valor + 0.005) {
 			return toast.error(`Já foram pagos/abatidos ${moeda(jaPago)}. O valor não pode ficar menor que isso.`);
+		}
+		const notaLimpa = nota.trim();
+		if (novoMeta) {
+			if (notaLimpa) novoMeta.nota = notaLimpa;
+			else delete novoMeta.nota;
+		} else {
+			update.observacao = notaLimpa || null;
 		}
 		if (novoMeta) {
 			if (jaPago > 0) novoMeta.total = jaPago >= update.valor - 0.005;
@@ -407,7 +445,15 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 								<div className="grid grid-cols-3 gap-3">
 									<label className="space-y-1">
 										<span className={rotulo}>Valor da compra</span>
-										<InputMoeda value={total} onChange={(v) => setTotal(v)} className={campo} />
+										<InputMoeda
+											value={total}
+											onChange={(v) => {
+												setTotal(v);
+												// Mudou o valor: as partes acompanham (igual ou na mesma proporção)
+												if (modo === "GRUPO") setParticipantes((prev) => repartir(prev, incluidos, lerValor(v)));
+											}}
+											className={campo}
+										/>
 									</label>
 									<label className="space-y-1">
 										<span className={rotulo}>Data da compra</span>
@@ -470,7 +516,18 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 															<InputMoeda
 																value={p.valor}
 																disabled={!dentro}
-																onChange={(v) => setParticipantes((prev) => prev.map((x) => (x.id === p.id ? { ...x, valor: v } : x)))}
+																onChange={(v) =>
+																	setParticipantes((prev) => {
+																		const novo = prev.map((x) => (x.id === p.id ? { ...x, valor: v } : x));
+																		// Duas pessoas: a outra fica com o resto, para a soma sempre fechar
+																		const dentro = novo.filter((x) => incluidos.has(x.id));
+																		if (dentro.length === 2 && totalNum > 0) {
+																			const resto = Math.max(0, centavos(totalNum - lerValor(v)));
+																			return novo.map((x) => (incluidos.has(x.id) && x.id !== p.id ? { ...x, valor: paraTexto(resto) } : x));
+																		}
+																		return novo;
+																	})
+																}
 																className={`${campo} py-1.5 text-right disabled:opacity-40`}
 															/>
 														</div>
@@ -510,6 +567,20 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 								</div>
 							</>
 						)}
+
+						<label className="block space-y-1">
+							<span className={rotulo}>
+								Observação <span className="font-medium text-slate-400">(opcional)</span>
+							</span>
+							<textarea
+								value={nota}
+								onChange={(e) => setNota(e.target.value)}
+								rows={2}
+								maxLength={500}
+								placeholder="Ex.: combinamos que ela paga quando receber o salário"
+								className={`${campo} resize-none`}
+							/>
+						</label>
 
 						{tipoCategoria && modo === "SIMPLES" && (
 							<label className="block space-y-1">

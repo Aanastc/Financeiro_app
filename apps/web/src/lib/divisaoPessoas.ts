@@ -36,6 +36,8 @@ export interface ItemPessoa {
 	abatido: number;
 	abatidoDe: { descricao: string; data: string; valor: number; autor: string | null }[];
 	grupo?: string;
+	/** Observação escrita no lançamento */
+	nota?: string;
 	raw: any;
 }
 
@@ -100,6 +102,7 @@ export function montarPessoas(devedores: any[], credores: any[], abatimentos?: A
 				abatido,
 				abatidoDe,
 				grupo: meta.grupo_nome,
+				nota: typeof meta.nota === "string" && meta.nota.trim() ? meta.nota.trim() : undefined,
 				raw: t,
 			});
 			p.receber = centavos(p.receber + aberto);
@@ -129,6 +132,7 @@ export function montarPessoas(devedores: any[], credores: any[], abatimentos?: A
 				abatido,
 				abatidoDe,
 				grupo: meta.grupo_nome,
+				nota: typeof meta.nota === "string" && meta.nota.trim() ? meta.nota.trim() : undefined,
 				raw: t,
 			});
 			p.pagar = centavos(p.pagar + aberto);

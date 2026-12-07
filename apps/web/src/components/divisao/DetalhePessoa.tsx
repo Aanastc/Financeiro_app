@@ -109,6 +109,11 @@ export default function DetalhePessoa({
 							{i.pago > 0 && !i.quitado && ` · ${i.compensado ? "abatido" : "pago"} ${moeda(i.pago)} de ${moeda(i.valor)}`}
 							{i.recusado && " · recusado"}
 						</p>
+						{i.nota && (
+							<p className="text-[11px] italic text-slate-500 dark:text-slate-400 whitespace-pre-line break-words" title="Observação">
+								“{i.nota}”
+							</p>
+						)}
 						{i.abatido > 0 && (
 							<div
 								className="mt-1 inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-[10.5px]"

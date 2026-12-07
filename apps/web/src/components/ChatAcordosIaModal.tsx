@@ -82,6 +82,8 @@ interface Rascunho {
 	faturaFechada?: boolean;
 	/** Como você pagou: no cartão (vence com a fatura) ou à vista no Pix/débito (vence na data da compra) */
 	formaPagamento?: "CARTAO" | "PIX";
+	/** Observação livre do lançamento (vai para todos os lançamentos gerados) */
+	nota?: string | null;
 	/** Pix/débito: até quando a outra pessoa deve te pagar (AAAA-MM-DD). Vazio = no dia da compra */
 	prazoPix?: string | null;
 	/** Lançamento do extrato que é esta compra (Pix/débito já importado) */
@@ -436,6 +438,7 @@ export default function ChatAcordosIaModal({
 	const [pensando, setPensando] = useState(false);
 	const [salvando, setSalvando] = useState(false);
 	const [rascunho, setRascunho] = useState<Rascunho>(rascunhoVazio);
+	const rascunhoAtual = rascunho;
 	const [pergunta, setPergunta] = useState<Pergunta>("itens");
 	const [mensagens, setMensagens] = useState<Mensagem[]>([]);
 	const [marcados, setMarcados] = useState<Set<string>>(new Set());
@@ -559,7 +562,7 @@ export default function ChatAcordosIaModal({
 						];
 				return {
 					texto:
-						"O que você quer dividir? Me mande a **descrição e o valor** de cada compra (pode ser uma por linha). Se quiser, já diga a data, como pagou (pix ou cartão, parcelas) e como dividir.\n\n" +
+						"O que você quer dividir? Me mande a **descrição e o valor** de cada compra (pode ser uma por linha). Se quiser, já diga a data, como pagou (pix ou cartão, parcelas), como dividir e uma observação (obs: ...).\n\n" +
 						`**Exemplos${r.grupoId ? " para o grupo" : ""}:**\n` +
 						exemplos.map((e) => `• ${e}`).join("\n") +
 						"\n\nSe for um acordo com cronograma de pagamentos, é só colar o texto.",
@@ -1065,18 +1068,30 @@ Regras:
 			.filter((n) => n && n.length >= 3);
 		const escapar = (n: string) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		const nomeRe = nomesConhecidos.length ? `(?:ela|ele|${nomesConhecidos.map(escapar).join("|")})` : "(?:ela|ele)";
-		for (const bruta of texto.split(/\n|;/)) {
-			const l = bruta.trim();
-			if (!l) continue;
+		const linhas = texto
+			.split(/\n|;/)
+			.map((x) => x.trim())
+			.filter(Boolean);
+		// Linha só com o valor ("R$38,25", "38,25 (Opcional)")
+		const soValor = (x: string) => /^\s*(?:r\$\s*)?\d[\d.,]*\s*(?:\(?\s*opcional\s*\)?)?\s*$/i.test(x);
+		for (let k = 0; k < linhas.length; k++) {
+			const l = linhas[k];
 			const f = semAcento(l);
 			const temReal = /r\$/i.test(l);
 			const opcional = /\(?\s*opcional\s*\)?/i.test(l);
 			const semDatasEParcelas = f
 				.replace(/\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b/g, " ")
 				.replace(/\b\d{1,3}\s*(?:x|vezes|parcelas?|%)/g, " ")
-				.replace(/\bdia\s+\d{1,2}\b/g, " ");
+				.replace(/\bdia\s+\d{1,2}\b/g, " ")
+				// Medidas não são preço: "2 Metros", "28mm", "500ml", "1kg", "55 polegadas", "128gb"
+				.replace(
+					/\b\d+(?:[.,]\d+)?\s*(?:mm|cm|m|mt|mts|metros?|km|kg|g|gr|gramas?|ml|l|lt|litros?|un|und|unid\w*|pc|pcs|pecas?|polegadas?|pol|gb|tb|mb|w|v|mah|hz|lugares|portas?|camadas?|folhas?|rolos?)\b/g,
+					" ",
+				);
 			const palavras = l.split(/\s+/).length;
-			const ehLinhaDeValor = temReal || (/\d/.test(semDatasEParcelas) && palavras <= 16);
+			// Sem "R$" e com a linha de baixo trazendo só o valor: esta linha é a descrição
+			const proximaEhValor = !temReal && k + 1 < linhas.length && soValor(linhas[k + 1]) && !soValor(l);
+			const ehLinhaDeValor = !proximaEhValor && (temReal || (/\d/.test(semDatasEParcelas) && palavras <= 16));
 			if (!ehLinhaDeValor) {
 				descricaoPendente = l;
 				continue;
@@ -1424,14 +1439,25 @@ Regras:
 		});
 		const quem = r.quemPagou === "EU" ? "\nQuem pagou: você." : r.quemPagou === "OUTRO" ? `\nQuem pagou: ${r.pessoaNome?.split(" ")[0] || "a outra pessoa"}.` : "";
 		const prazo = r.formaPagamento === "PIX" && r.prazoPix ? `\nPrazo para pagar: ${dataBR(r.prazoPix)}.` : "";
-		return `Entendi:\n${linhas.join("\n")}${quem}${prazo}`;
+		const obs = r.nota?.trim() ? `\nObservação: “${r.nota.trim()}”.` : "";
+		return `Entendi:\n${linhas.join("\n")}${quem}${prazo}${obs}`;
 	};
 
 	const enviar = async () => {
-		const texto = input.trim();
-		if (!texto || pensando || salvando) return;
-		setMensagens((prev) => [...prev, { id: novoId(), autor: "user", texto, hora: agora() }]);
+		const digitado = input.trim();
+		if (!digitado || pensando || salvando) return;
+		setMensagens((prev) => [...prev, { id: novoId(), autor: "user", texto: digitado, hora: agora() }]);
 		setInput("");
+
+		// "obs: ela paga quando receber" / "observação - ...": vira a observação do lançamento
+		const mObs = digitado.match(/(?:^|[\s,;.])(?:obs\.?|observa[cç](?:[aã]o|oes|ões))\s*[:\-–—]\s*([\s\S]+)$/i);
+		const texto = mObs ? digitado.slice(0, mObs.index).replace(/[\s,;.]+$/, "").trim() : digitado;
+		// Daqui em diante, o rascunho já leva a observação
+		const rascunho = mObs ? { ...rascunhoAtual, nota: mObs[1].trim().slice(0, 500) } : rascunhoAtual;
+		if (mObs && !texto) {
+			avancar(rascunho, `Anotei a observação: “${rascunho.nota}”.`);
+			return;
+		}
 
 		// Se está na etapa de itens ou ainda não tem itens, e o texto tem itens com valores: extrai direto localmente!
 		if (pergunta === "itens" || rascunho.itens.length === 0) {
@@ -1583,14 +1609,18 @@ Regras:
 				const parteDeQuemPagou = item?.valorTotal
 					? Math.max(0, centavos(item.valorTotal / l.totalParcelas - l.valor))
 					: 0;
-				const eu_ = { id: eu?.id, nome: "Você", is_user: true };
+				// Nome de verdade: o lançamento também aparece para os outros membros do grupo
+				const meuNome = (eu?.nome || "").replace(/\s*\(Você\)$/, "") || "Você";
+				const eu_ = { id: eu?.id, nome: meuNome, is_user: true };
 				const outro_ = { id: r.membroId, nome: r.pessoaNome, contato_id: contatoId };
 				const metaGrupo = g
 					? {
 							grupo_id: g.id,
 							grupo_nome: g.nome,
 							valor_total: centavos(l.valor + parteDeQuemPagou),
+							autor_membro_id: eu?.id || null,
 							pago_por_id: devoEu ? r.membroId : eu?.id,
+							pago_por_nome: devoEu ? r.pessoaNome : meuNome,
 							participantes: devoEu
 								? [
 										{ ...eu_, valor_devido: l.valor },
@@ -1621,6 +1651,7 @@ Regras:
 					meta.data_compra = item.dataCompra;
 				}
 				if (r.modo === "ACORDO") meta.acordo_ia = true;
+				if (r.nota?.trim()) meta.nota = r.nota.trim();
 				// Parte da parcela já abatida por empréstimo/adiantamento
 				const compensado = l.compensado || 0;
 				if (compensado > 0) {
@@ -2053,6 +2084,19 @@ Regras:
 						</p>
 					)}
 				</div>
+
+				<label className="block space-y-1">
+					<span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+						Observação <span className="normal-case font-semibold">(opcional)</span>
+					</span>
+					<textarea
+						value={r.nota || ""}
+						onChange={(e) => setRascunho((prev) => ({ ...prev, nota: e.target.value.slice(0, 500) }))}
+						rows={2}
+						placeholder='Ex.: ela paga quando receber o salário. No chat: "obs: ..."'
+						className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-purple-500 resize-none"
+					/>
+				</label>
 
 				<button
 					onClick={confirmar}

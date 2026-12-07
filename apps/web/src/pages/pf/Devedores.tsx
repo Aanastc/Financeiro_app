@@ -25,6 +25,8 @@ import {
 	Trash2,
 	Receipt,
 	Pencil,
+	ArrowDownLeft,
+	ArrowUpRight,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import AddContatoWeb from "../../components/AddContatoWeb";
@@ -1420,6 +1422,13 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 									<ListaPorData
 										itens={despesasFiltradas}
 										abrirTodos={termos.length > 0}
+										separarQuitados
+										itemQuitado={(d: any) =>
+											Boolean(d.terceiro_pago) ||
+											quitadoPorAbatimento(d) ||
+											info(d).meta.resposta_cobranca === "recusada" ||
+											abertoDe(d) <= 0.005
+										}
 										dataDe={(d: any) => String(d.data || "").slice(0, 7)}
 										ordem="asc"
 										ordenarItens={(a: any, b: any) => {
@@ -1608,6 +1617,14 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 																		{i.meta.parcela}/{i.meta.total_parcelas}
 																	</span>
 																)}
+																<span
+																	className={`shrink-0 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wide ${
+																		vocePagou
+																			? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+																			: "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+																	}`}>
+																	{vocePagou ? (quitado ? "recebido" : "te devem") : quitado ? "você pagou" : "você deve"}
+																</span>
 															</h4>
 															<p className="text-[11px] text-slate-500 dark:text-slate-400">
 																{new Date(d.data + "T12:00:00").toLocaleDateString("pt-BR")}
@@ -1632,6 +1649,11 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 																		</span>
 																	))}
 															</p>
+															{typeof i.meta.nota === "string" && i.meta.nota.trim() && (
+																<p className="text-[11px] italic text-slate-500 dark:text-slate-400 whitespace-pre-line break-words" title="Observação">
+																	“{i.meta.nota.trim()}”
+																</p>
+															)}
 															{temAbatimento && (
 																<div
 																	className="mt-1 inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-[10.5px]"
