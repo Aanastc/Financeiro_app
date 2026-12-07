@@ -71,9 +71,11 @@ export default function Faturas() {
 			if (!user) return navigate("/login");
 			setUserId(user.id);
 			
-			const [cardsData, faturasData, gastosCredito, dividasData] = await Promise.all([
+			// As faturas primeiro: elas sincronizam (e corrigem datas de parcelas previstas) antes
+			// de os lançamentos serem lidos — em paralelo, a tela mostrava as datas antigas
+			const faturasData = await financeService.getAllFaturas(user.id).catch(() => []);
+			const [cardsData, gastosCredito, dividasData] = await Promise.all([
 				financeService.getCartoes(user.id).catch(() => []),
-				financeService.getAllFaturas(user.id).catch(() => []),
 				financeService.getLancamentosCartao(user.id).catch(() => []),
 				financeService.getDividas(user.id).catch(() => [])
 			]);

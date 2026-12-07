@@ -45,7 +45,8 @@ export function descricaoSemParcela(texto: string | null | undefined): string {
  * Tira da conta as parcelas PREVISTAS (status "pendente") de cartão que já têm a parcela real
  * lançada: mesmo cartão, mesma compra (descrição sem a parcela), mesmo número "n/N" e valor
  * parecido. Ex.: "Fiap 3/3" prevista para 22/12 e "Fiap - Parcela 3/3" importada da fatura em 27/11
- * — sem isso a mesma parcela somava duas vezes na fatura. Não apaga nada: só não conta.
+ * — sem isso a mesma parcela somava duas vezes na fatura. Também conta uma vez só a parcela
+ * prevista que duas importações geraram repetida. Não apaga nada: só não conta.
  */
 export function semParcelasPrevistasRepetidas<T extends { id?: any; cartao_id?: any; descricao?: any; valor?: any; status?: any; tipo?: any }>(lista: T[]): T[] {
 	const chave = (t: T) => {
@@ -59,13 +60,18 @@ export function semParcelasPrevistasRepetidas<T extends { id?: any; cartao_id?: 
 		const k = chave(t);
 		if (k) reais.set(k, [...(reais.get(k) || []), Math.abs(Number(t.valor) || 0)]);
 	}
-	if (reais.size === 0) return lista;
+	const parecido = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.1, b * 0.02);
+	// Previstas repetidas entre si (duas importações geraram a mesma 3/6): conta uma só
+	const previstas = new Map<string, number[]>();
 	return lista.filter((t) => {
 		if (t.status !== "pendente") return true;
 		const k = chave(t);
-		const valores = k ? reais.get(k) : undefined;
-		if (!valores) return true;
+		if (!k) return true;
 		const v = Math.abs(Number(t.valor) || 0);
-		return !valores.some((r) => Math.abs(r - v) <= Math.max(0.1, v * 0.02));
+		if ((reais.get(k) || []).some((r) => parecido(r, v))) return false;
+		const vistas = previstas.get(k) || [];
+		if (vistas.some((r) => parecido(r, v))) return false;
+		previstas.set(k, [...vistas, v]);
+		return true;
 	});
 }
