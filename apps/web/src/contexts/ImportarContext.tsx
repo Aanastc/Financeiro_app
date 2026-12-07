@@ -496,10 +496,16 @@ export function contaDoOutroLado(texto: string, contasList: any[], contaAtualId?
  * pelo usuário (evita duplicidades e avisa sobre registros já importados).
  */
 export function encontrarTransacaoRepetida(
-	item: { data: string; valor: number; descricao: string; tipo_transacao?: string },
+	item: { data: string; valor: number; descricao: string; tipo_transacao?: string; tipo?: string },
 	existentes: any[],
 	cartoesList: any[] = [],
-	contasList: any[] = []
+	contasList: any[] = [],
+	opcoes: {
+		/** Linha de fatura de cartão: a data é a da compra (sem D+1), então só repete no mesmo dia */
+		deCartao?: boolean;
+		/** Lançamentos já usados como "original" nesta importação: cada um só cobre UMA linha */
+		usados?: Set<string>;
+	} = {}
 ): { repetida: boolean; motivo?: string; transacaoOriginal?: any } {
 	if (!existentes || existentes.length === 0) return { repetida: false };
 
@@ -508,8 +514,15 @@ export function encontrarTransacaoRepetida(
 
 	const normDescItem = normalizeText(item.descricao);
 
-	const itemIsEntrada = item.tipo_transacao === "Entrada" || item.tipo_transacao === "RECEITA";
-	const itemIsGasto = item.tipo_transacao === "Gasto" || item.tipo_transacao === "Fatura" || item.tipo_transacao === "DESPESA" || item.tipo_transacao === "PagamentoFatura";
+	// Crédito (entrada, estorno/devolução) só se compara com crédito; débito com débito.
+	// Antes o estorno contava como gasto: a compra podia ser descartada como "repetida" do
+	// próprio estorno, e um estorno importado de novo (CSV e OFX) nunca era reconhecido.
+	const itemEhEstorno = item.tipo === "ESTORNO" || /^\s*(estorno|cr[eé]dito)\s+de\b/i.test(item.descricao || "");
+	const itemIsEntrada = item.tipo_transacao === "Entrada" || item.tipo_transacao === "RECEITA" || itemEhEstorno;
+	const itemIsGasto = !itemIsEntrada && (item.tipo_transacao === "Gasto" || item.tipo_transacao === "Fatura" || item.tipo_transacao === "DESPESA" || item.tipo_transacao === "PagamentoFatura");
+	const usar = (ex: any) => {
+		if (ex?.id) opcoes.usados?.add(ex.id);
+	};
 
 	// Parcela de compra ("Loja X - Parcela 4/6"): a mesma parcela da mesma compra já existe
 	// (inclusive as parcelas futuras que o app cria ao importar a 1ª fatura), mesmo com data
@@ -517,6 +530,7 @@ export function encontrarTransacaoRepetida(
 	const parcelaItem = lerParcela(item.descricao);
 	if (parcelaItem && itemIsGasto) {
 		for (const ex of existentes) {
+			if (opcoes.usados?.has(ex.id)) continue;
 			const parcelaEx = lerParcela(ex.descricao);
 			if (!parcelaEx || parcelaEx.n !== parcelaItem.n || parcelaEx.total !== parcelaItem.total) continue;
 			if (!(ex.tipo === "DESPESA" || ex.tipo === "ESTORNO")) continue;
@@ -528,6 +542,7 @@ export function encontrarTransacaoRepetida(
 			if (Math.abs(d1 - d2) / 86400000 > 45) continue;
 			const dataFormatada = ex.data ? String(ex.data).split("T")[0].split("-").reverse().join("/") : "";
 			const c = ex.cartao_id ? cartoesList.find((card) => card.id === ex.cartao_id) : null;
+			usar(ex);
 			return {
 				repetida: true,
 				motivo: `⚠️ Parcela ${parcelaItem.n}/${parcelaItem.total} já lançada em ${dataFormatada}${c ? ` (${/^cart/i.test(c.nome || "") ? c.nome : `Cartão ${c.nome}`})` : ""} - R$ ${exValor.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
@@ -537,8 +552,9 @@ export function encontrarTransacaoRepetida(
 	}
 
 	for (const ex of existentes) {
-		const exIsEntrada = ex.tipo === "RECEITA";
-		const exIsGasto = ex.tipo === "DESPESA" || ex.tipo === "PAGAMENTO_FATURA" || ex.tipo === "PAGAMENTO_DIVIDA" || ex.tipo === "ESTORNO";
+		if (opcoes.usados?.has(ex.id)) continue;
+		const exIsEntrada = ex.tipo === "RECEITA" || ex.tipo === "ESTORNO";
+		const exIsGasto = ex.tipo === "DESPESA" || ex.tipo === "PAGAMENTO_FATURA" || ex.tipo === "PAGAMENTO_DIVIDA";
 
 		// 🛡️ REGRA CRÍTICA DE OURO: UMA ENTRADA (RECEITA) NUNCA É DUPLICADA DE UM GASTO/DÉBITO!
 		if (itemIsEntrada && !exIsEntrada) continue;
@@ -557,6 +573,8 @@ export function encontrarTransacaoRepetida(
 		}
 
 		if (diffDias > 3.5) continue;
+		// Fatura de cartão: compras iguais em dias diferentes (ex.: duas corridas de R$ 19,91) são compras diferentes
+		if (opcoes.deCartao && ex.cartao_id && (diffDias >= 1 || Math.abs(itemValor - exValor) > 0.01)) continue;
 
 		const normDescEx = normalizeText(ex.descricao);
 
@@ -586,6 +604,7 @@ export function encontrarTransacaoRepetida(
 				origem = acc ? `Conta ${acc.nome}` : "Conta Corrente";
 			}
 
+			usar(ex);
 			return {
 				repetida: true,
 				motivo: `⚠️ Já lançado anteriormente em ${dataFormatada} (${origem} - R$ ${exValor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`,
@@ -870,6 +889,7 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 
 		setPreview(prev => {
 			let alterado = false;
+			const jaUsados = new Set<string>();
 			const atualizado = prev.map(item => {
 				let desc = item.descricao || "";
 				let tipo = item.tipo_transacao;
@@ -1014,10 +1034,11 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				// 5. Verificação em tempo real contra gastosExistentes caso não tenha sido alterado manualmente
 				if (!item.manualOverride && !ignorar && gastosExistentes.length > 0) {
 					const dup = encontrarTransacaoRepetida(
-						{ data: item.data, valor: item.valor, descricao: desc, tipo_transacao: tipo },
+						{ data: item.data, valor: item.valor, descricao: desc, tipo_transacao: tipo, tipo: item.tipo },
 						gastosExistentes,
 						cartoes,
-						contas
+						contas,
+						{ deCartao: Boolean(item.cartao_id) && tipo !== "PagamentoFatura", usados: jaUsados }
 					);
 					if (dup.repetida) {
 						ignorar = true;
@@ -1335,6 +1356,8 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				} catch (e) {}
 			}
 
+			// Cada lançamento já existente só pode "cobrir" uma linha do arquivo (duas compras iguais ≠ uma repetida)
+			const jaUsados = new Set<string>();
 			const processados: TransacaoPreview[] = rawItems.map((t: any, index: number) => {
 				let cleanDesc = (t.descricao || "").trim();
 				let favorecido = (t.favorecido || "").trim();
@@ -1448,10 +1471,11 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 
 				// Deduplicação Inteligente: cruza com lançamentos já existentes no banco do usuário
 				const dup = encontrarTransacaoRepetida(
-					{ data: t.data, valor: parseFloat(t.valor) || 0, descricao: cleanDesc, tipo_transacao: tipoFinal },
+					{ data: t.data, valor: parseFloat(t.valor) || 0, descricao: cleanDesc, tipo_transacao: tipoFinal, tipo: t.tipo },
 					gastosExistentes,
 					cartoes,
-					contas
+					contas,
+					{ deCartao: isFaturaItem, usados: jaUsados }
 				);
 
 				// Transferência entre contas suas entra no saldo da conta do extrato (a duplicidade com o

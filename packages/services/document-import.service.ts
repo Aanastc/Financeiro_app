@@ -197,6 +197,8 @@ export class DocumentImportService {
     mimeType: string;
     base64Data?: string;
     textContent?: string;
+    /** Texto como veio no arquivo (só sem BOM): os leitores fixos de CSV do Nubank leem este */
+    textoOriginal?: string;
   }> {
     const name = file.name.toLowerCase();
     const isPdf = name.endsWith(".pdf");
@@ -233,7 +235,12 @@ export class DocumentImportService {
       });
       // CSV: lido aqui (aspas, vírgula decimal) e enviado à IA já sem ambiguidade —
       // antes, "216,42" dentro de um CSV separado por vírgula virava descrição "…,216" + valor 42.
-      return { isMultimodal: false, mimeType: isOfx ? "application/ofx" : "text/csv", textContent: isCsv ? normalizarCsv(textContent) : textContent };
+      return {
+        isMultimodal: false,
+        mimeType: isOfx ? "application/ofx" : "text/csv",
+        textContent: isCsv ? normalizarCsv(textContent) : textContent,
+        textoOriginal: String(textContent || "").replace(/^﻿/, ""),
+      };
     }
 
     if (isExcel) {
@@ -890,12 +897,15 @@ DIRETRIZES FUNDAMENTAIS:
     const fileContent = await this.prepareFileContent(file);
 
     // Atalhos determinísticos e instantâneos para CSVs do Nubank (Cartão e Conta):
-    if (!fileContent.isMultimodal && fileContent.textContent) {
-      const parsedNubankCard = this.tryParseNubankCardCsv(fileContent.textContent);
+    // (leem o CSV ORIGINAL: o normalizado para a IA usa " ; " e eles nunca reconheciam o arquivo,
+    // então a fatura ia para a IA e podia virar "extrato de conta")
+    const textoCsv = fileContent.textoOriginal || fileContent.textContent;
+    if (!fileContent.isMultimodal && textoCsv && /\.csv$/i.test(file.name || "")) {
+      const parsedNubankCard = this.tryParseNubankCardCsv(textoCsv);
       if (parsedNubankCard) {
         return parsedNubankCard;
       }
-      const parsedNubankAccount = this.tryParseNubankCsv(fileContent.textContent);
+      const parsedNubankAccount = this.tryParseNubankCsv(textoCsv);
       if (parsedNubankAccount) {
         return parsedNubankAccount;
       }
@@ -921,9 +931,15 @@ ${fileContent.textContent}`];
 
     // Se o nome do arquivo indica extrato de conta, NUNCA permitir que seja classificado como fatura_cartao
     const pareceExtrato = nomeArquivoIndicaExtrato(file.name || "");
-    const temItensBancarios = (dados.itens || []).some((it: any) => /pix|sal[aá]rio|ted|doc|dep[oó]sito|transfer[eê]ncia|rendimento|saldo|resgate|aplica[çc][aã]o/i.test(it.descricao || ""));
+    // Palavras inteiras: "Doces", "Super Doca" ou "Atacadista" não são DOC/TED de banco
+    const temItensBancarios = (dados.itens || []).some((it: any) => /(^|[^\p{L}])(pix|sal[aá]rio|ted|doc|dep[oó]sito|transfer[eê]ncia|rendimento|saldo|resgate|aplica[çc][aã]o)(?![\p{L}])/iu.test(it.descricao || ""));
     
-    if (tipo === "fatura_cartao" && (pareceExtrato || temItensBancarios)) {
+    // OFX diz o que é: <CREDITCARDMSGSRSV1> = fatura de cartão; <BANKMSGSRSV1> = conta
+    const textoOfx = /\.ofx$/i.test(file.name || "") ? String(fileContent.textContent || "") : "";
+    const ofxDeCartao = /<CREDITCARDMSGSRSV1>/i.test(textoOfx);
+    const ofxDeConta = /<BANKMSGSRSV1>/i.test(textoOfx);
+
+    if (tipo === "fatura_cartao" && !ofxDeCartao && (pareceExtrato || temItensBancarios || ofxDeConta)) {
       tipo = "extrato_bancario";
       parsed.tipo_documento = "extrato_bancario";
       if (Array.isArray(dados.itens) && (!dados.transacoes || dados.transacoes.length === 0)) {

@@ -1,8 +1,8 @@
 import { moedaService, ehReal } from "./moeda.service";
 import { chaveCategoria } from "../utils/categorias";
 import { supabase } from "./supabase";
-import { lerParcelaDaDescricao, descricaoSemParcela } from "../utils/parcelas";
-import { getFaturaCycle, getFaturaMesReferencia, getVencimentoDiaDoMes } from "../utils/cartao.utils";
+import { lerParcelaDaDescricao, descricaoSemParcela, semParcelasPrevistasRepetidas } from "../utils/parcelas";
+import { dataDaParcelaNaFatura, getFaturaCycle, getFaturaMesReferencia, getVencimentoDiaDoMes } from "../utils/cartao.utils";
 import { encontrarPorInstituicao } from "../utils/instituicoes";
 import { cartaoDaDivida } from "../utils/dividas";
 import { buscarTodasPaginas } from "./paginacao";
@@ -710,6 +710,18 @@ export const financeService = {
       .range(de, ate));
   },
 
+  /** Compras E estornos/créditos do cartão: a fatura é compras − créditos (pagamentos ficam de fora) */
+  async getLancamentosCartao(usuario_id: string) {
+    return buscarTodasPaginas<any>((de, ate) => supabase
+      .from("transacoes")
+      .select("*, categorias(nome)")
+      .eq("usuario_id", usuario_id)
+      .in("tipo", ["DESPESA", "ESTORNO"])
+      .not("cartao_id", "is", null)
+      .order("id")
+      .range(de, ate));
+  },
+
   /**
    * BUSCA PAGAMENTOS PARA LIBERAÇÃO DE LIMITE
    */
@@ -925,6 +937,12 @@ export const financeService = {
 
         const parcelasExistentes = parcelamento?.parcelas || [];
 
+        // No cartão, cada parcela vai para a fatura seguinte (uma por fatura), mesmo quando
+        // o fechamento muda de dia (banco que fecha N dias antes do vencimento) ou no fim do mês
+        const { data: cartaoCfg } = isCredito
+          ? await supabase.from("cartoes").select("*").eq("id", form.cartao_id).maybeSingle()
+          : { data: null as any };
+
         // Itera por todas as parcelas (1..numParcelas) para criar as anteriores e futuras em `transacoes` e `parcelas`
         for (let i = 1; i <= numParcelas; i++) {
           const deslocamentoMeses = i - currentParcelaInput;
@@ -932,7 +950,9 @@ export const financeService = {
           if (dataParcela.getDate() !== day) {
             dataParcela.setDate(0); // Ajuste de fim de mês
           }
-          const dataParcelaStr = dataLocalISO(dataParcela);
+          const dataParcelaStr = cartaoCfg
+            ? dataDaParcelaNaFatura(form.data, deslocamentoMeses, Number(cartaoCfg.fechamento_dia) || 1, Number(cartaoCfg.vencimento_dia) || 1, cartaoCfg)
+            : dataLocalISO(dataParcela);
           const isCurrent = i === currentParcelaInput;
           const isPast = i < currentParcelaInput;
           const descParcela = `${descricaoLimpa} - Parcela ${i}/${numParcelas}`;
@@ -2671,6 +2691,54 @@ export const financeService = {
     return atual;
   },
 
+  /**
+   * Parcelas futuras criadas com data estimada ("data da compra + N meses") podem cair na
+   * fatura errada quando o fechamento muda de dia (banco que fecha N dias antes do vencimento)
+   * ou no fim do mês — ficam duas parcelas numa fatura e nenhuma na outra. Recoloca só as
+   * PENDENTES (estimadas), usando como âncora a parcela real (confirmada) da mesma compra:
+   * a parcela k fica k − âncora faturas depois. Ajusta também `transacoes` em memória.
+   */
+  async corrigirDatasParcelasPendentes(cards: any[], transacoes: any[]) {
+    const cardsMap = new Map(cards.map((c: any) => [c.id, c]));
+    const series = new Map<string, any[]>();
+    for (const t of transacoes) {
+      if (!t.cartao_id || t.tipo !== "DESPESA") continue;
+      const p = lerParcelaDaDescricao(t.descricao);
+      if (!p) continue;
+      const chave = `${t.cartao_id}|${descricaoSemParcela(t.descricao).toLowerCase()}|${p.total}`;
+      series.set(chave, [...(series.get(chave) || []), { t, n: p.atual }]);
+    }
+    const mudar: { id: string; data: string }[] = [];
+    const parecido = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.1, Math.abs(b) * 0.02);
+    for (const lista of series.values()) {
+      const card = cardsMap.get(lista[0].t.cartao_id);
+      if (!card) continue;
+      const f = Number(card.fechamento_dia) || 1;
+      const v = Number(card.vencimento_dia) || 1;
+      const ancoras = lista.filter((x) => x.t.status !== "pendente");
+      for (const x of lista.filter((y) => y.t.status === "pendente")) {
+        // Âncora da MESMA compra: valor parecido (duas compras "Amazon 1/2" diferentes não se misturam)
+        const candidatas = ancoras.filter((a) => parecido(Number(a.t.valor), Number(x.t.valor)));
+        const refs = new Set(candidatas.map((a) => {
+          const r = getFaturaMesReferencia(String(a.t.data).slice(0, 10), f, v, card);
+          const [ano, mes] = r.split("-").map(Number);
+          const d = new Date(ano, mes - 1 - a.n, 1); // fatura da "parcela 0": identifica a compra
+          return `${d.getFullYear()}-${d.getMonth()}`;
+        }));
+        if (candidatas.length === 0 || refs.size !== 1) continue; // sem âncora ou ambíguo: não mexe
+        const ancora = candidatas.sort((a, b) => b.n - a.n)[0];
+        const certa = dataDaParcelaNaFatura(String(ancora.t.data).slice(0, 10), x.n - ancora.n, f, v, card);
+        const atual = String(x.t.data).slice(0, 10);
+        if (getFaturaMesReferencia(atual, f, v, card) === getFaturaMesReferencia(certa, f, v, card)) continue;
+        mudar.push({ id: x.t.id, data: certa });
+        x.t.data = certa;
+      }
+    }
+    for (const m of mudar) {
+      await supabase.from("transacoes").update({ data: m.data }).eq("id", m.id);
+    }
+  },
+
   async _syncCardFaturas(usuario_id: string) {
     try {
       await this.autoSyncPagamentosCartaoComTransacoes(usuario_id);
@@ -2688,6 +2756,10 @@ export const financeService = {
 
       const cards = cardsRes.data || [];
       if (cards.length === 0) return;
+
+      await this.corrigirDatasParcelasPendentes(cards, transacoes);
+      // Parcela prevista que já tem a real lançada não soma de novo
+      const naFatura = new Set(semParcelasPrevistasRepetidas(transacoes).map((t: any) => t.id));
 
       // Faturas já gravadas, por cartão + vencimento. Se houver repetidas (bug antigo),
       // fica valendo a importada de documento ou a mais antiga; as outras são zeradas no fim.
@@ -2714,7 +2786,7 @@ export const financeService = {
 
       for (const tx of transacoes) {
         const card = cardsMap.get(tx.cartao_id);
-        if (!card) continue;
+        if (!card || !naFatura.has(tx.id)) continue;
         if (ehPagamento(tx)) {
           pagamentosPorCartao.set(card.id, [...(pagamentosPorCartao.get(card.id) || []), tx]);
           continue;

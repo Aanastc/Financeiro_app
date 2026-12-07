@@ -1,3 +1,4 @@
+import CampoFechamentoCartao, { diaFechamentoAproximado } from "./CampoFechamentoCartao";
 import InputMoeda from "./InputMoeda";
 import React, { useState, useEffect } from "react";
 import { X,  Calendar, Palette, Edit3, Info } from "lucide-react";
@@ -30,6 +31,8 @@ interface EditCartaoModalProps {
 
 export default function EditCartaoModal({ isOpen, onClose, onSuccess, cartao }: EditCartaoModalProps) {
 	const [loading, setLoading] = useState(false);
+	// Fecha N dias antes do vencimento ("" = dia fixo do mês)
+	const [diasAntes, setDiasAntes] = useState<string>("");
 	// Mudou o fechamento/vencimento: vale para as próximas faturas, a partir de uma data, ou para tudo?
 	const [aplicarDias, setAplicarDias] = useState<"proximas" | "data" | "tudo">("proximas");
 	const [dataMudanca, setDataMudanca] = useState("");
@@ -50,6 +53,7 @@ export default function EditCartaoModal({ isOpen, onClose, onSuccess, cartao }: 
 				fechamento_dia: String(cartao.fechamento_dia || 3),
 				cor_hex: cartao.cor_hex || "#6366f1",
 			});
+			setDiasAntes(Number(cartao.fechamento_dias_antes) > 0 ? String(cartao.fechamento_dias_antes) : "");
 			setAplicarDias("proximas");
 			setDataMudanca(inicioDaProximaFatura(cartao));
 		}
@@ -59,7 +63,7 @@ export default function EditCartaoModal({ isOpen, onClose, onSuccess, cartao }: 
 
 	const diasMudaram =
 		(parseInt(form.vencimento_dia) || 1) !== Number(cartao.vencimento_dia) ||
-		(parseInt(form.fechamento_dia) || 1) !== Number(cartao.fechamento_dia);
+		(!diasAntes && !(Number(cartao.fechamento_dias_antes) > 0) && (parseInt(form.fechamento_dia) || 1) !== Number(cartao.fechamento_dia));
 	const inicioProxima = inicioDaProximaFatura(cartao);
 	const dataBr = (iso: string) => (iso ? iso.split("-").reverse().join("/") : "");
 
@@ -110,7 +114,8 @@ export default function EditCartaoModal({ isOpen, onClose, onSuccess, cartao }: 
 				nome: form.nome,
 				limite: limiteNumerico,
 				vencimento_dia: parseInt(form.vencimento_dia) || 1,
-				fechamento_dia: parseInt(form.fechamento_dia) || 1,
+				fechamento_dia: diasAntes ? diaFechamentoAproximado(parseInt(form.vencimento_dia) || 1, Number(diasAntes)) : parseInt(form.fechamento_dia) || 1,
+				...(diasAntes || cartao.fechamento_dias_antes ? { fechamento_dias_antes: diasAntes ? Number(diasAntes) : null } : {}),
 				cor_hex: form.cor_hex,
 				...ciclo,
 			});
@@ -196,12 +201,16 @@ export default function EditCartaoModal({ isOpen, onClose, onSuccess, cartao }: 
 								type="number"
 								min="1"
 								max="31"
-								value={form.fechamento_dia}
+								value={diasAntes ? String(diaFechamentoAproximado(parseInt(form.vencimento_dia) || 1, Number(diasAntes))) : form.fechamento_dia}
+								disabled={Boolean(diasAntes)}
+								title={diasAntes ? "Calculado: muda conforme o mês" : undefined}
 								onChange={e => handleDayChange("fechamento_dia", e.target.value)}
 								className="w-full p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 font-bold text-slate-700 dark:text-slate-200 text-center text-sm outline-none focus:border-indigo-500 transition-colors"
 							/>
 						</div>
 					</div>
+
+					<CampoFechamentoCartao diasAntes={diasAntes} onDiasAntes={setDiasAntes} textoBanco={`${form.nome} ${cartao.nome || ""}`} />
 
 					{diasMudaram && (
 						<fieldset className="bg-amber-50 dark:bg-amber-950/20 p-4 rounded-2xl border border-amber-200 dark:border-amber-900/40 space-y-2">

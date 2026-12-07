@@ -40,3 +40,32 @@ export function descricaoSemParcela(texto: string | null | undefined): string {
 	if (!p) return s.trim();
 	return s.replace(p.trecho, " ").replace(/\s+/g, " ").replace(/\s*[-–—]\s*$/, "").trim();
 }
+
+/**
+ * Tira da conta as parcelas PREVISTAS (status "pendente") de cartão que já têm a parcela real
+ * lançada: mesmo cartão, mesma compra (descrição sem a parcela), mesmo número "n/N" e valor
+ * parecido. Ex.: "Fiap 3/3" prevista para 22/12 e "Fiap - Parcela 3/3" importada da fatura em 27/11
+ * — sem isso a mesma parcela somava duas vezes na fatura. Não apaga nada: só não conta.
+ */
+export function semParcelasPrevistasRepetidas<T extends { id?: any; cartao_id?: any; descricao?: any; valor?: any; status?: any; tipo?: any }>(lista: T[]): T[] {
+	const chave = (t: T) => {
+		const p = lerParcelaDaDescricao(t.descricao);
+		if (!p || !t.cartao_id) return "";
+		return `${t.cartao_id}|${descricaoSemParcela(t.descricao).toLowerCase().replace(/[^a-z0-9]/g, "")}|${p.atual}/${p.total}`;
+	};
+	const reais = new Map<string, number[]>();
+	for (const t of lista) {
+		if (t.status === "pendente" || t.tipo === "ESTORNO") continue;
+		const k = chave(t);
+		if (k) reais.set(k, [...(reais.get(k) || []), Math.abs(Number(t.valor) || 0)]);
+	}
+	if (reais.size === 0) return lista;
+	return lista.filter((t) => {
+		if (t.status !== "pendente") return true;
+		const k = chave(t);
+		const valores = k ? reais.get(k) : undefined;
+		if (!valores) return true;
+		const v = Math.abs(Number(t.valor) || 0);
+		return !valores.some((r) => Math.abs(r - v) <= Math.max(0.1, v * 0.02));
+	});
+}

@@ -1,3 +1,4 @@
+import CampoFechamentoCartao, { diaFechamentoAproximado } from "./CampoFechamentoCartao";
 import InputMoeda from "./InputMoeda";
 import React, { useState } from "react";
 import { X, CreditCard, Calendar, Palette, Info } from "lucide-react";
@@ -13,6 +14,8 @@ interface AddCartaoModalProps {
 
 export default function AddCartaoModal({ isOpen, onClose, onSuccess }: AddCartaoModalProps) {
 	const [loading, setLoading] = useState(false);
+	// Fecha N dias antes do vencimento ("" = dia fixo do mês)
+	const [diasAntes, setDiasAntes] = useState<string>("");
 	const [form, setForm] = useState({
 		nome: "",
 		limite: "",
@@ -45,7 +48,8 @@ export default function AddCartaoModal({ isOpen, onClose, onSuccess }: AddCartao
 				nome: form.nome,
 				limite: limiteNumerico,
 				vencimento_dia: parseInt(form.vencimento_dia) || 1,
-				fechamento_dia: parseInt(form.fechamento_dia) || 1,
+				fechamento_dia: diasAntes ? diaFechamentoAproximado(parseInt(form.vencimento_dia) || 1, Number(diasAntes)) : parseInt(form.fechamento_dia) || 1,
+				...(diasAntes ? { fechamento_dias_antes: Number(diasAntes) } : {}),
 				cor_hex: form.cor_hex
 			});
 
@@ -139,12 +143,16 @@ export default function AddCartaoModal({ isOpen, onClose, onSuccess }: AddCartao
 								type="number"
 								min="1"
 								max="31"
-								value={form.fechamento_dia}
+								value={diasAntes ? String(diaFechamentoAproximado(parseInt(form.vencimento_dia) || 1, Number(diasAntes))) : form.fechamento_dia}
+								disabled={Boolean(diasAntes)}
+								title={diasAntes ? "Calculado: muda conforme o mês" : undefined}
 								onChange={e => handleDayChange("fechamento_dia", e.target.value)}
 								className="w-full p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 font-bold text-slate-700 dark:text-slate-200 text-center text-sm outline-none focus:border-indigo-500 transition-colors"
 							/>
 						</div>
 					</div>
+
+					<CampoFechamentoCartao diasAntes={diasAntes} onDiasAntes={setDiasAntes} textoBanco={form.nome} />
 
 					{/* Explicação de Fechamento vs Vencimento */}
 					<div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-2xl border border-slate-200/60 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 space-y-3 leading-relaxed font-semibold transition-colors duration-200">

@@ -1,3 +1,4 @@
+import CampoFechamentoCartao, { diaFechamentoAproximado } from "./CampoFechamentoCartao";
 import InputMoeda from "./InputMoeda";
 import { useState, useEffect } from "react";
 import { X, CreditCard, Save, Info, Calendar, UserPlus } from "lucide-react";
@@ -17,6 +18,8 @@ export function AddCartaoWeb({ isOpen, onClose, onSuccess }: any) {
 	});
 
 	const [contas, setContas] = useState<any[]>([]);
+	// Fecha N dias antes do vencimento ("" = dia fixo do mês)
+	const [diasAntes, setDiasAntes] = useState<string>("");
 
 	useEffect(() => {
 		if (isOpen) {
@@ -65,7 +68,8 @@ export function AddCartaoWeb({ isOpen, onClose, onSuccess }: any) {
 				nome: form.nome,
 				limite: limiteNumerico,
 				vencimento_dia: parseInt(form.vencimento_dia) || 1,
-				fechamento_dia: parseInt(form.fechamento_dia) || 1,
+				fechamento_dia: diasAntes ? diaFechamentoAproximado(parseInt(form.vencimento_dia) || 1, Number(diasAntes)) : parseInt(form.fechamento_dia) || 1,
+				...(diasAntes ? { fechamento_dias_antes: Number(diasAntes) } : {}),
 				conta_id: form.conta_id,
 			});
 
@@ -75,7 +79,8 @@ export function AddCartaoWeb({ isOpen, onClose, onSuccess }: any) {
 					nome: `${form.nome} (${form.dependente_nome})`,
 					limite: isNaN(depLimNum) ? limiteNumerico : depLimNum,
 					vencimento_dia: parseInt(form.vencimento_dia) || 1,
-					fechamento_dia: parseInt(form.fechamento_dia) || 1,
+					fechamento_dia: diasAntes ? diaFechamentoAproximado(parseInt(form.vencimento_dia) || 1, Number(diasAntes)) : parseInt(form.fechamento_dia) || 1,
+				...(diasAntes ? { fechamento_dias_antes: Number(diasAntes) } : {}),
 					conta_id: form.conta_id,
 					dependente_nome: form.dependente_nome,
 				});
@@ -184,12 +189,16 @@ export function AddCartaoWeb({ isOpen, onClose, onSuccess }: any) {
 								type="number"
 								min="1"
 								max="31"
-								value={form.fechamento_dia}
+								value={diasAntes ? String(diaFechamentoAproximado(parseInt(form.vencimento_dia) || 1, Number(diasAntes))) : form.fechamento_dia}
+								disabled={Boolean(diasAntes)}
+								title={diasAntes ? "Calculado: muda conforme o mês" : undefined}
 								onChange={(e) => handleDayChange("fechamento_dia", e.target.value)}
 								className="w-full p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 font-bold text-slate-700 dark:text-slate-200 text-center text-sm outline-none focus:border-indigo-500 transition-colors"
 							/>
 						</div>
 					</div>
+
+					<CampoFechamentoCartao diasAntes={diasAntes} onDiasAntes={setDiasAntes} textoBanco={`${form.nome} ${contas.find((c) => c.id === form.conta_id)?.instituicao || ""} ${contas.find((c) => c.id === form.conta_id)?.nome || ""}`} />
 
 					{/* Explicação de Fechamento vs Vencimento */}
 					<div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-2xl border border-slate-200/60 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 space-y-3 leading-relaxed font-semibold transition-colors duration-200">
