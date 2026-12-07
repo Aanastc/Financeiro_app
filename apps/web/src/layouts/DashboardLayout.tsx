@@ -24,7 +24,8 @@ import {
   ArrowLeftRight,
   Receipt,
   PiggyBank,
-  Building2
+  Building2,
+  Repeat
 } from "lucide-react";
 import { supabase } from "../../../../packages/services/supabase";
 import { authService } from "../../../../packages/services/auth.service";
@@ -344,6 +345,7 @@ export default function DashboardLayout() {
         <NavGroup title="Planejamento">
           <NavItem to="/dividas" icon={AlertTriangle} label="Dívidas" colorClass="text-amber-500" />
           <NavItem to="/devedores" icon={Users} label="Devedores" colorClass="text-purple-500" />
+          <NavItem to="/assinaturas" icon={Repeat} label="Assinaturas" colorClass="text-violet-500" />
           <NavItem to="/metas" icon={Target} label="Metas" colorClass="text-blue-500" />
         </NavGroup>
 

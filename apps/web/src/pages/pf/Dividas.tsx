@@ -15,6 +15,9 @@ import {
 import { Toaster, toast } from "react-hot-toast";
 import AddDividaModal from "../../components/AddDividaModal";
 import DividaDetalheModal from "../../components/DividaDetalheModal";
+import { resumoDivida } from "../../lib/quitacaoDivida";
+
+const moedaBR = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
 export default function DividasWeb() {
 	const [dividas, setDividas] = useState<any[]>([]);
@@ -291,6 +294,7 @@ export default function DividasWeb() {
 						const valorRestante = pendentes.reduce((acc: number, p: any) => acc + Number(p.valor_esperado || 0), 0) || Number(d.valor_atual || d.valor_original || 0);
 						const progresso = parcelas.length > 0 ? (pagas / parcelas.length) * 100 : 0;
 						const isQuitada = d.status === 'quitada';
+						const resumo = resumoDivida(d, parcelas);
 
 						return (
 							<div 
@@ -303,32 +307,49 @@ export default function DividasWeb() {
 								}`}
 							>
 								<div>
-									<div className="flex justify-between items-start mb-3">
-										<div>
-											<span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider ${tipoInfo.badgeClass}`}>
-												{tipoInfo.icon}
-												{tipoInfo.label}
-											</span>
-											<h4 className={`font-black text-xl mt-2 text-slate-800 dark:text-slate-100 group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors ${isQuitada ? 'line-through opacity-80' : ''}`}>
-												{d.descricao}
-											</h4>
-											<p className="text-sm font-medium text-slate-500 flex items-center gap-1.5 mt-1">
-												<Building size={14}/> {d.instituicao || "Banco / Instituição Financeira"}
-											</p>
-										</div>
-
-										<div className="text-right">
-											<p className="text-[10px] font-black uppercase tracking-wider text-rose-500 dark:text-rose-400">
-												{isQuitada ? "Status" : "Falta pagar"}
-											</p>
-											<p className={`font-black text-2xl ${isQuitada ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'}`}>
-												{isQuitada ? "Quitada" : `R$ ${valorRestante.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
-											</p>
-											<p className="text-xs font-bold text-slate-500 dark:text-slate-400 mt-0.5">
-												Original: R$ {Number(d.valor_original).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-											</p>
-										</div>
+									<div className="mb-4 min-w-0">
+										<span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider ${tipoInfo.badgeClass}`}>
+											{tipoInfo.icon}
+											{tipoInfo.label}
+										</span>
+										<h4 className={`font-black text-xl mt-2 leading-snug text-slate-800 dark:text-slate-100 group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors wrap-break-word ${isQuitada ? 'line-through opacity-80' : ''}`}>
+											{d.descricao}
+										</h4>
+										<p className="text-sm font-medium text-slate-500 flex flex-wrap items-center gap-x-1.5 mt-1">
+											<Building size={14} className="shrink-0" /> {d.instituicao || "Banco / Instituição Financeira"}
+											<span className="text-slate-400">· valor original {moedaBR(Number(d.valor_original) || 0)}</span>
+										</p>
 									</div>
+
+									{isQuitada ? (
+										<p className="mb-4 text-2xl font-black text-emerald-600 dark:text-emerald-400">Quitada</p>
+									) : (
+										<div className="grid grid-cols-3 gap-2 mb-4">
+											<div className="min-w-0 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+												<p className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Total da dívida</p>
+												<p className="mt-0.5 text-sm sm:text-base font-black tabular-nums text-slate-800 dark:text-slate-100 whitespace-nowrap">{moedaBR(resumo.totalContrato)}</p>
+												<p className="text-[10px] font-semibold text-slate-400">{parcelas.length || d.parcelas_totais || 1} parcelas</p>
+											</div>
+											<div className="min-w-0 p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/40">
+												<p className="text-[10px] font-black uppercase tracking-wider text-rose-600 dark:text-rose-400">Falta pagar</p>
+												<p className="mt-0.5 text-sm sm:text-base font-black tabular-nums text-rose-600 dark:text-rose-400 whitespace-nowrap">{moedaBR(valorRestante)}</p>
+												<p className="text-[10px] font-semibold text-rose-500/80 dark:text-rose-400/70">{pendentes.length} em aberto</p>
+											</div>
+											<div
+												className="min-w-0 p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/40"
+												title={
+													resumo.taxaMensal > 0
+														? `Estimativa: parcelas futuras sem os juros (taxa do contrato ≈ ${(resumo.taxaMensal * 100).toFixed(2).replace(".", ",")}% ao mês). O valor exato é o do boleto de quitação do banco.`
+														: "Sem juros identificados no contrato: quitar hoje custa o mesmo que falta."
+												}>
+												<p className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Quitar hoje*</p>
+												<p className="mt-0.5 text-sm sm:text-base font-black tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">{moedaBR(resumo.quitarHoje)}</p>
+												<p className="text-[10px] font-semibold text-emerald-600/80 dark:text-emerald-400/70">
+													{resumo.economia > 0.009 ? `economiza ${moedaBR(resumo.economia)}` : "sem desconto"}
+												</p>
+											</div>
+										</div>
+									)}
 
 									{/* Informações da Próxima Parcela */}
 									{proximaParcela && !isQuitada && (

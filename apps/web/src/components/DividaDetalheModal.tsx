@@ -5,6 +5,7 @@ import { financeService } from "../../../../packages/services/finance.service";
 import { supabase } from "../../../../packages/services/supabase";
 import toast from "react-hot-toast";
 import { hojeISO } from "../../../../packages/utils/datas";
+import { resumoDivida } from "../lib/quitacaoDivida";
 
 export default function DividaDetalheModal({ isOpen, onClose, divida, userId, onPagamentoRealizado }: any) {
     const [isPagarModalOpen, setIsPagarModalOpen] = useState(false);
@@ -288,26 +289,45 @@ export default function DividaDetalheModal({ isOpen, onClose, divida, userId, on
                         const valorRestante = pendentes.reduce((acc: number, p: any) => acc + Number(p.valor_esperado || 0), 0);
                         const pagasCount = parcelas.filter((p: any) => p.status === 'paga').length;
 
+                        const resumo = resumoDivida(divida, parcelas);
+                        const brlF = (v: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v);
+                        const quitada = divida.status === 'quitada';
+
                         return (
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 dark:bg-slate-800/50 p-6 rounded-3xl border border-slate-100 dark:border-slate-800">
-                                <div>
-                                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Valor Original</p>
-                                    <p className="text-xl font-black text-slate-800 dark:text-slate-100">
-                                        {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(divida.valor_original)}
-                                    </p>
+                            <div className="space-y-2">
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                    <div className="min-w-0 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+                                        <p className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">Total da dívida</p>
+                                        <p className="text-lg font-black tabular-nums text-slate-800 dark:text-slate-100 whitespace-nowrap">{brlF(resumo.totalContrato)}</p>
+                                        <p className="text-[10px] font-semibold text-slate-400">original {brlF(Number(divida.valor_original) || 0)}</p>
+                                    </div>
+                                    <div className="min-w-0 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/40">
+                                        <p className="text-[10px] font-black text-rose-600 dark:text-rose-400 uppercase tracking-wider mb-1">Falta pagar</p>
+                                        <p className="text-lg font-black tabular-nums text-rose-600 dark:text-rose-400 whitespace-nowrap">{brlF(valorRestante)}</p>
+                                        <p className="text-[10px] font-semibold text-rose-500/80 dark:text-rose-400/70">{pendentes.length} parcela(s) em aberto</p>
+                                    </div>
+                                    <div className="min-w-0 p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/40">
+                                        <p className="text-[10px] font-black text-emerald-700 dark:text-emerald-400 uppercase tracking-wider mb-1">Quitar hoje*</p>
+                                        <p className="text-lg font-black tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">{quitada ? "—" : brlF(resumo.quitarHoje)}</p>
+                                        <p className="text-[10px] font-semibold text-emerald-600/80 dark:text-emerald-400/70">
+                                            {quitada ? "contrato quitado" : resumo.economia > 0.009 ? `economiza ${brlF(resumo.economia)}` : "sem desconto"}
+                                        </p>
+                                    </div>
+                                    <div className="min-w-0 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+                                        <p className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">Progresso</p>
+                                        <p className="text-lg font-black tabular-nums text-purple-600 dark:text-purple-400 whitespace-nowrap">{pagasCount} / {parcelas.length}</p>
+                                        <p className="text-[10px] font-semibold text-slate-400">{parcelas.length > 0 ? ((pagasCount / parcelas.length) * 100).toFixed(0) : 0}% pago</p>
+                                    </div>
                                 </div>
-                                <div>
-                                    <p className="text-[10px] font-black text-rose-500 uppercase tracking-widest mb-1">Falta Pagar</p>
-                                    <p className="text-xl font-black text-rose-500">
-                                        {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(valorRestante)}
+                                {!quitada && (
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        * Estimativa: na quitação antecipada o banco tem que tirar os juros das parcelas futuras.
+                                        {resumo.taxaMensal > 0
+                                            ? ` Calculado com a taxa do próprio contrato (≈ ${(resumo.taxaMensal * 100).toFixed(2).replace(".", ",")}% ao mês).`
+                                            : " Não deu para identificar juros neste contrato, então o valor é o mesmo que falta."}
+                                        {" "}O valor exato é o do boleto de quitação do banco.
                                     </p>
-                                </div>
-                                <div className="sm:text-right">
-                                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Progresso</p>
-                                    <p className="text-xl font-black text-purple-600 dark:text-purple-400">
-                                        {pagasCount} / {parcelas.length} ({parcelas.length > 0 ? ((pagasCount / parcelas.length) * 100).toFixed(0) : 0}%)
-                                    </p>
-                                </div>
+                                )}
                             </div>
                         );
                     })()}
@@ -445,6 +465,16 @@ export default function DividaDetalheModal({ isOpen, onClose, divida, userId, on
                                                     : ""}
                                                 {String(parcela.data_pagamento).slice(0, 7) < String(parcela.data_vencimento).slice(0, 7) ? " · adiantada" : ""}
                                             </p>
+                                        )}
+                                        {parcela.status === 'paga' && !parcela.data_pagamento && editando?.id !== parcela.id && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setEditando({ id: parcela.id, data: String(parcela.data_vencimento || "").slice(0, 10), valor: String(Number(parcela.valor_esperado).toFixed(2)) })}
+                                                className="text-xs font-bold text-amber-700 dark:text-amber-400 mt-0.5 hover:underline cursor-pointer"
+                                                title="Informar a data e o valor pagos"
+                                            >
+                                                Paga · data não informada (toque para informar)
+                                            </button>
                                         )}
                                         {editando?.id === parcela.id && (
                                             <div className="flex flex-wrap items-center gap-2 mt-2">

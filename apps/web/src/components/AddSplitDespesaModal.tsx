@@ -24,6 +24,7 @@ import toast from "react-hot-toast";
 import { notificarDivisaoPorEmail, EMAIL_DIVISAO_ATIVO } from "../../../../packages/services/convite.service";
 import { dataLocalISO, hojeISO } from "../../../../packages/utils/datas";
 import { procurarParecidos, textoAviso } from "../lib/duplicados";
+import SeletorLancamentoExtrato from "./divisao/SeletorLancamentoExtrato";
 
 interface AddSplitDespesaModalProps {
 	isOpen: boolean;
@@ -104,6 +105,8 @@ export default function AddSplitDespesaModal({
 	// Compra que já está/vai entrar na fatura ou extrato: registra só o valor a receber
 	// (não soma nos gastos, na fatura nem no saldo — evita lançar duas vezes)
 	const [jaNoExtrato, setJaNoExtrato] = useState(false);
+	// Lançamento do extrato/fatura que é esta compra (só com "já está na minha fatura/extrato")
+	const [extratoTxId, setExtratoTxId] = useState<string | null>(null);
 	const [avisarPorEmail, setAvisarPorEmail] = useState(true);
 	const [diaDoMes, setDiaDoMes] = useState<number>(1);
 	const [mesesRecorrencia, setMesesRecorrencia] = useState<number>(12);
@@ -418,7 +421,7 @@ export default function AddSplitDespesaModal({
 							terceiro: true,
 							terceiro_pago: false,
 							contato_id: contatoId,
-							observacao: JSON.stringify({ ...splitMetadataComRec, ja_no_extrato: jaNoExtrato }),
+							observacao: JSON.stringify({ ...splitMetadataComRec, ja_no_extrato: jaNoExtrato, ...(jaNoExtrato && extratoTxId ? { extrato_tx_id: extratoTxId } : {}) }),
 							status: m === 0 ? "confirmada" : "pendente",
 						});
 					} else {
@@ -522,7 +525,7 @@ export default function AddSplitDespesaModal({
 							considerar_soma: !jaNoExtrato,
 							terceiro: true,
 							terceiro_pago: false,
-							observacao: JSON.stringify({ ...grupoMetadataComRec, ja_no_extrato: jaNoExtrato }),
+							observacao: JSON.stringify({ ...grupoMetadataComRec, ja_no_extrato: jaNoExtrato, ...(jaNoExtrato && extratoTxId ? { extrato_tx_id: extratoTxId } : {}) }),
 							status: m === 0 ? "confirmada" : "pendente",
 						});
 					} else {
@@ -1306,7 +1309,10 @@ export default function AddSplitDespesaModal({
 								type="checkbox"
 								className="mt-0.5 w-4 h-4 accent-emerald-600 shrink-0"
 								checked={jaNoExtrato}
-								onChange={(e) => setJaNoExtrato(e.target.checked)}
+								onChange={(e) => {
+									setJaNoExtrato(e.target.checked);
+									if (!e.target.checked) setExtratoTxId(null);
+								}}
 							/>
 							<span>
 								<span className="block text-xs font-bold text-slate-800 dark:text-slate-100">
@@ -1317,6 +1323,15 @@ export default function AddSplitDespesaModal({
 								</span>
 							</span>
 						</label>
+						)}
+						{jaNoExtrato && valorTotal > 0 && (
+							<SeletorLancamentoExtrato
+								origem={formaPagamento === "CARTAO" ? "cartao" : "conta"}
+								data={data}
+								valor={valorTotal}
+								value={extratoTxId}
+								onChange={setExtratoTxId}
+							/>
 						)}
 					</div>
 

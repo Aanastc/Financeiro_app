@@ -1,9 +1,10 @@
 import InputMoeda from "./InputMoeda";
 import SeletorCategoria from "./SeletorCategoria";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Loader2, Pencil, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { supabase } from "../../../../packages/services/supabase";
+import type { Grupo } from "../../../../packages/services/despesas-compartilhadas.service";
 
 interface Props {
 	/** id da transação a editar (null = fechado) */
@@ -12,6 +13,16 @@ interface Props {
 	onSalvo: () => void;
 	/** Mostra o campo de categoria (telas de Gastos e Entradas) */
 	tipoCategoria?: "DESPESA" | "RECEITA";
+	/** Grupos do usuário: permite incluir na divisão membros que não estavam nela */
+	grupos?: Grupo[];
+}
+
+interface Participante {
+	id: string;
+	nome: string;
+	is_user: boolean;
+	contato_id?: string | null;
+	valor: string; // texto no formato brasileiro
 }
 
 const lerMeta = (obs?: string | null): Record<string, any> | null => {
@@ -23,20 +34,35 @@ const lerMeta = (obs?: string | null): Record<string, any> | null => {
 		return null;
 	}
 };
-const lerValor = (t: string) => {
-	const limpo = t.replace(/[^\d.,]/g, "");
+const lerValor = (t: string | number) => {
+	if (typeof t === "number") return Math.round(t * 100) / 100;
+	const limpo = String(t || "").replace(/[^\d.,]/g, "");
 	const n = limpo.includes(",") ? Number(limpo.replace(/\./g, "").replace(",", ".")) : Number(limpo);
 	return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 };
+const paraTexto = (v: number) => (Number(v) || 0).toFixed(2).replace(".", ",");
 const moeda = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const centavos = (v: number) => Math.round(v * 100) / 100;
+const semVoce = (n?: string) => (n || "").replace(/\s*\(Você\)$/, "");
+
+/** Divide `total` igualmente entre `n` pessoas; os centavos que sobram vão para as primeiras. */
+const dividirIgual = (total: number, n: number) => {
+	const base = Math.floor((total * 100) / n) / 100;
+	let sobra = Math.round((total - base * n) * 100);
+	return Array.from({ length: n }, () => {
+		const v = sobra > 0 ? base + 0.01 : base;
+		sobra--;
+		return centavos(v);
+	});
+};
 
 /**
- * Edita um lançamento (gasto, entrada, divisão de contas / acordo): descrição,
- * valor, data e, quando pedido, categoria (ou exclui). Mantém coerentes os dados
- * guardados junto (parte de cada um, valor já pago) e não deixa o valor ficar
- * menor que o que já foi pago.
+ * Edita um lançamento. Gasto/entrada comum: descrição, valor, data e categoria.
+ * Divisão de contas (grupo ou com uma pessoa): também valor total da compra,
+ * data da compra, vencimento, quem pagou e a parte de cada um. O valor do
+ * lançamento e os dados guardados junto são recalculados para o saldo fechar.
  */
-export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, tipoCategoria }: Props) {
+export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, tipoCategoria, grupos = [] }: Props) {
 	const [carregando, setCarregando] = useState(false);
 	const [salvando, setSalvando] = useState(false);
 	const [original, setOriginal] = useState<any>(null);
@@ -44,6 +70,25 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 	const [valor, setValor] = useState("");
 	const [data, setData] = useState("");
 	const [categoriaId, setCategoriaId] = useState("");
+	// Divisão
+	const [total, setTotal] = useState("");
+	const [dataCompra, setDataCompra] = useState("");
+	const [pagadorId, setPagadorId] = useState("");
+	const [participantes, setParticipantes] = useState<Participante[]>([]);
+	const [incluidos, setIncluidos] = useState<Set<string>>(new Set());
+	// Divisão com uma pessoa (sem grupo)
+	const [pagouAmigo, setPagouAmigo] = useState<"VOCE" | "AMIGO">("VOCE");
+	const [parteOutro, setParteOutro] = useState("");
+
+	const meta = useMemo(() => lerMeta(original?.observacao), [original]);
+	const sufixoGrupo = meta?.grupo_nome ? ` [${meta.grupo_nome}]` : "";
+	const modo: "GRUPO" | "AMIGO" | "SIMPLES" =
+		meta && Array.isArray(meta.participantes) && meta.participantes.length >= 2 && meta.participantes.every((p: any) => p?.id)
+			? "GRUPO"
+			: // Parcelas de uma compra com uma pessoa: o valor da compra é do total, não da parcela; edita só o valor da parcela
+				meta && (meta.is_split || meta.pago_por) && !(Number(meta.total_parcelas) > 1)
+				? "AMIGO"
+				: "SIMPLES";
 
 	useEffect(() => {
 		if (!transacaoId) return;
@@ -51,7 +96,7 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 		setOriginal(null);
 		supabase
 			.from("transacoes")
-			.select("id, descricao, valor, data, observacao, terceiro, terceiro_pago, categoria_id")
+			.select("id, descricao, valor, data, observacao, terceiro, terceiro_pago, categoria_id, contato_id, conta_id, cartao_id, considerar_soma")
 			.eq("id", transacaoId)
 			.single()
 			.then(({ data: t, error }) => {
@@ -61,66 +106,205 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 					onClose();
 					return;
 				}
+				const m = lerMeta(t.observacao);
 				setOriginal(t);
-				setDescricao(t.descricao || "");
-				setValor(Number(t.valor).toFixed(2).replace(".", ","));
+				setValor(paraTexto(Number(t.valor)));
 				setData(t.data);
 				setCategoriaId(t.categoria_id || "");
+				const grupoNome = m?.grupo_nome ? ` [${m.grupo_nome}]` : "";
+				setDescricao(grupoNome && String(t.descricao || "").endsWith(grupoNome) ? String(t.descricao).slice(0, -grupoNome.length) : t.descricao || "");
+				setDataCompra(String(m?.data_compra || t.data || "").slice(0, 10));
+				const valorTotal = Number(m?.valor_compra || m?.valor_total) || Number(t.valor) || 0;
+				setTotal(paraTexto(valorTotal));
+
+				if (m && Array.isArray(m.participantes) && m.participantes.length >= 2) {
+					// Junta quem está na divisão com os outros membros do grupo (parte zero)
+					const doGrupo = grupos.find((g) => g.id === m.grupo_id)?.membros || [];
+					const lista: Participante[] = m.participantes.map((p: any) => ({
+						id: p.id,
+						nome: semVoce(p.nome) || "Participante",
+						is_user: Boolean(p.is_user),
+						contato_id: p.contato_id || null,
+						valor: paraTexto(Number(p.valor_devido) || 0),
+					}));
+					for (const mb of doGrupo) {
+						if (!lista.some((p) => p.id === mb.id)) {
+							lista.push({ id: mb.id, nome: semVoce(mb.nome), is_user: Boolean(mb.is_user), contato_id: mb.contato_id || null, valor: "0,00" });
+						}
+					}
+					setParticipantes(lista);
+					setIncluidos(new Set(m.participantes.map((p: any) => p.id)));
+					setPagadorId(m.pago_por_id || lista.find((p) => p.is_user)?.id || lista[0]?.id || "");
+				} else if (m) {
+					const voce = m.pago_por ? m.pago_por === "VOCE" : Boolean(t.terceiro);
+					setPagouAmigo(voce ? "VOCE" : "AMIGO");
+					const parte = m.cota_contato ?? (voce ? Number(t.valor) : valorTotal - Number(t.valor));
+					setParteOutro(paraTexto(Number(parte) || 0));
+				}
 			});
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [transacaoId]);
 
 	if (!transacaoId) return null;
 
-	const meta = lerMeta(original?.observacao);
 	const jaPago = Number(meta?.valor_pago) || 0;
+	const temPagamento = jaPago > 0 || Boolean(original?.terceiro_pago);
+	const totalNum = lerValor(total);
+
+	// --- Grupo: parte de cada um ---
+	const ativos = participantes.filter((p) => incluidos.has(p.id));
+	const somaPartes = centavos(ativos.reduce((s, p) => s + lerValor(p.valor), 0));
+	const eu = participantes.find((p) => p.is_user);
+	const pagador = participantes.find((p) => p.id === pagadorId);
+	const euPaguei = Boolean(pagador?.is_user);
+	const minhaParte = eu && incluidos.has(eu.id) ? lerValor(eu.valor) : 0;
+	// No seu lançamento: você pagou = o que os outros te devem; outro pagou = a sua parte
+	const valorDoLancamentoGrupo = euPaguei ? centavos(totalNum - minhaParte) : minhaParte;
+
+	const igualar = (ids = incluidos) => {
+		const lista = participantes.filter((p) => ids.has(p.id));
+		if (!lista.length || !(totalNum > 0)) return;
+		const partes = dividirIgual(totalNum, lista.length);
+		setParticipantes((prev) => prev.map((p) => (ids.has(p.id) ? { ...p, valor: paraTexto(partes[lista.findIndex((x) => x.id === p.id)]) } : { ...p, valor: "0,00" })));
+	};
+
+	const alternarIncluido = (id: string) => {
+		const novo = new Set(incluidos);
+		if (novo.has(id)) novo.delete(id);
+		else novo.add(id);
+		setIncluidos(novo);
+		igualar(novo);
+	};
+
+	// --- Uma pessoa ---
+	const parteOutroNum = lerValor(parteOutro);
+	const nomeOutro = meta?.contato_nome || meta?.parceria_credor_nome || "a outra pessoa";
+	const valorDoLancamentoAmigo = pagouAmigo === "VOCE" ? parteOutroNum : centavos(totalNum - parteOutroNum);
+
+	const valorFinal = modo === "GRUPO" ? valorDoLancamentoGrupo : modo === "AMIGO" ? valorDoLancamentoAmigo : lerValor(valor);
 
 	const salvar = async () => {
 		if (!original) return;
-		const novoValor = lerValor(valor);
 		const novaDescricao = descricao.trim();
 		if (!novaDescricao) return toast.error("Informe a descrição.");
-		if (!(novoValor > 0)) return toast.error("Informe um valor maior que zero.");
 		if (!data) return toast.error("Informe a data.");
-		if (jaPago > novoValor + 0.005) {
+
+		const update: Record<string, any> = { data };
+		let novoMeta: Record<string, any> | null = meta ? { ...meta } : null;
+
+		if (modo === "GRUPO" && novoMeta) {
+			if (!(totalNum > 0)) return toast.error("Informe o valor total da compra.");
+			if (ativos.length < 2) return toast.error("A divisão precisa de pelo menos duas pessoas.");
+			if (Math.abs(somaPartes - totalNum) > 0.01) return toast.error(`As partes somam ${moeda(somaPartes)}, mas a compra é ${moeda(totalNum)}.`);
+			if (!pagador) return toast.error("Escolha quem pagou.");
+			if (!(valorFinal > 0)) return toast.error(euPaguei ? "Do jeito que está, ninguém te deve nada nesta compra." : "Do jeito que está, você não deve nada nesta compra.");
+			const pagadorMudou = (meta?.pago_por_id || "") !== pagador.id;
+			if (pagadorMudou && temPagamento) return toast.error("Já tem pagamento registrado: desfaça o pagamento antes de mudar quem pagou.");
+
+			novoMeta = {
+				...novoMeta,
+				descricao_original: novaDescricao.replace(/\s*\(\d+\/\d+\)\s*$/, ""),
+				valor_total: totalNum,
+				...(novoMeta.valor_compra !== undefined ? { valor_compra: totalNum } : {}),
+				data_compra: dataCompra || novoMeta.data_compra,
+				pago_por_id: pagador.id,
+				pago_por_nome: pagador.nome,
+				voce_pagou: euPaguei,
+				metodo_divisao: ativos.every((p) => Math.abs(lerValor(p.valor) - totalNum / ativos.length) < 0.011) ? "IGUAL" : "VALOR",
+				participantes: ativos.map((p) => ({ id: p.id, nome: p.is_user ? "Você" : p.nome, valor_devido: lerValor(p.valor), contato_id: p.contato_id || null, is_user: p.is_user })),
+			};
+			if (euPaguei) {
+				delete novoMeta.parceria_credor_id;
+				delete novoMeta.parceria_credor_nome;
+				if (meta?.pago_por === "AMIGO") novoMeta.pago_por = "VOCE";
+			} else {
+				novoMeta.parceria_credor_id = pagador.contato_id || pagador.id;
+				novoMeta.parceria_credor_nome = pagador.nome;
+				if (meta?.pago_por === "VOCE") novoMeta.pago_por = "AMIGO";
+			}
+			update.valor = valorFinal;
+			update.descricao = `${novaDescricao}${sufixoGrupo}`;
+			if (pagadorMudou) {
+				update.terceiro = euPaguei;
+				update.terceiro_pago = false;
+				if (euPaguei) {
+					// Passa a ser "a receber": não soma de novo nos seus gastos (o pagamento já está no seu extrato)
+					update.considerar_soma = false;
+					novoMeta.ja_no_extrato = true;
+				} else {
+					// A outra pessoa pagou: o lançamento vira a sua parte, sem sair da sua conta/cartão
+					update.conta_id = null;
+					update.cartao_id = null;
+					update.considerar_soma = true;
+					delete novoMeta.ja_no_extrato;
+					delete novoMeta.extrato_tx_id;
+				}
+			}
+		} else if (modo === "AMIGO" && novoMeta) {
+			if (!(totalNum > 0)) return toast.error("Informe o valor total da compra.");
+			if (parteOutroNum < 0 || parteOutroNum > totalNum) return toast.error("A parte da outra pessoa precisa estar entre zero e o total.");
+			if (!(valorFinal > 0)) return toast.error("Do jeito que está, ninguém deve nada nesta compra.");
+			const eraVoce = meta?.pago_por ? meta.pago_por === "VOCE" : Boolean(original.terceiro);
+			const pagadorMudou = eraVoce !== (pagouAmigo === "VOCE");
+			if (pagadorMudou && temPagamento) return toast.error("Já tem pagamento registrado: desfaça o pagamento antes de mudar quem pagou.");
+			const contatoId = meta?.contato_id || original.contato_id || meta?.parceria_credor_id || null;
+			novoMeta = {
+				...novoMeta,
+				descricao_original: novaDescricao.replace(/\s*\(\d+\/\d+\)\s*$/, ""),
+				valor_total: novoMeta.valor_compra !== undefined ? valorFinal : totalNum,
+				...(novoMeta.valor_compra !== undefined ? { valor_compra: totalNum } : {}),
+				data_compra: dataCompra || novoMeta.data_compra,
+				cota_contato: parteOutroNum,
+				minha_cota: centavos(totalNum - parteOutroNum),
+				pago_por: pagouAmigo,
+				metodo_divisao: Math.abs(parteOutroNum - totalNum / 2) < 0.011 ? "IGUAL" : "VALOR",
+			};
+			update.valor = valorFinal;
+			update.descricao = novaDescricao;
+			if (pagadorMudou) {
+				update.terceiro = pagouAmigo === "VOCE";
+				update.terceiro_pago = false;
+				if (pagouAmigo === "VOCE") {
+					update.contato_id = contatoId;
+					update.considerar_soma = false;
+					novoMeta.ja_no_extrato = true;
+					delete novoMeta.parceria_credor_id;
+					delete novoMeta.parceria_credor_nome;
+				} else {
+					update.conta_id = null;
+					update.cartao_id = null;
+					update.considerar_soma = true;
+					novoMeta.parceria_credor_id = contatoId;
+					novoMeta.parceria_credor_nome = nomeOutro;
+					delete novoMeta.ja_no_extrato;
+					delete novoMeta.extrato_tx_id;
+				}
+			}
+		} else {
+			const novoValor = lerValor(valor);
+			if (!(novoValor > 0)) return toast.error("Informe um valor maior que zero.");
+			update.valor = novoValor;
+			update.descricao = novaDescricao;
+			if (novoMeta) {
+				const valorAntigo = Number(original.valor);
+				if (novoMeta.descricao_original) novoMeta.descricao_original = novaDescricao.replace(/\s*\(\d+\/\d+\)\s*$/, "");
+				if (Math.abs((Number(novoMeta.valor_total) || 0) - valorAntigo) < 0.005) novoMeta.valor_total = novoValor;
+			}
+			if (tipoCategoria) update.categoria_id = categoriaId || null;
+		}
+
+		if (jaPago > update.valor + 0.005) {
 			return toast.error(`Já foram pagos/abatidos ${moeda(jaPago)}. O valor não pode ficar menor que isso.`);
 		}
+		if (novoMeta) {
+			if (jaPago > 0) novoMeta.total = jaPago >= update.valor - 0.005;
+			update.observacao = JSON.stringify(novoMeta);
+		}
+		if (jaPago > 0 && update.terceiro_pago === undefined) update.terceiro_pago = jaPago >= update.valor - 0.005;
+
 		setSalvando(true);
 		try {
-			const valorAntigo = Number(original.valor);
-			let observacao = original.observacao;
-			if (meta) {
-				const novo: Record<string, any> = { ...meta };
-				if (novo.descricao_original) novo.descricao_original = novaDescricao.replace(/\s*\(\d+\/\d+\)\s*$/, "");
-				if (Math.abs((Number(novo.valor_total) || 0) - valorAntigo) < 0.005) novo.valor_total = novoValor;
-				// Parte de quem deve acompanha o novo valor
-				if (Array.isArray(novo.participantes)) {
-					let ajustou = false;
-					novo.participantes = novo.participantes.map((p: any) => {
-						if (!ajustou && Math.abs((Number(p.valor_devido) || 0) - valorAntigo) < 0.005) {
-							ajustou = true;
-							return { ...p, valor_devido: novoValor };
-						}
-						return p;
-					});
-					if (novo.valor_total !== undefined) {
-						novo.valor_total = Math.round(novo.participantes.reduce((s: number, p: any) => s + (Number(p.valor_devido) || 0), 0) * 100) / 100 || novoValor;
-					}
-				}
-				if (jaPago > 0) novo.total = jaPago >= novoValor - 0.005;
-				observacao = JSON.stringify(novo);
-			}
-			const { error } = await supabase
-				.from("transacoes")
-				.update({
-					descricao: novaDescricao,
-					valor: novoValor,
-					data,
-					observacao,
-					...(tipoCategoria ? { categoria_id: categoriaId || null } : {}),
-					...(jaPago > 0 ? { terceiro_pago: jaPago >= novoValor - 0.005 } : {}),
-				})
-				.eq("id", original.id);
+			const { error } = await supabase.from("transacoes").update(update).eq("id", original.id);
 			if (error) throw error;
 			// O saldo da conta vem das movimentações: elas acompanham o novo valor e a nova data.
 			// Só as em real e com o valor antigo (conta em outra moeda guarda o valor convertido).
@@ -131,7 +315,7 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 			if (acompanham.length) {
 				const { error: errMov } = await supabase
 					.from("movimentacoes")
-					.update({ valor: novoValor, data })
+					.update({ valor: update.valor, data })
 					.in("id", acompanham.map((m: any) => m.id));
 				if (errMov) throw errMov;
 			}
@@ -163,11 +347,18 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 
 	const campo =
 		"w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500";
+	const rotulo = "text-xs font-bold text-slate-600 dark:text-slate-300";
+	const botaoOpcao = (ativo: boolean) =>
+		`px-3 py-2 rounded-xl text-xs font-black border cursor-pointer transition-all ${
+			ativo
+				? "bg-indigo-600 text-white border-indigo-600"
+				: "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400"
+		} disabled:opacity-50 disabled:cursor-not-allowed`;
 
 	return (
-		<div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm" onClick={onClose}>
+		<div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto" onClick={onClose}>
 			<div
-				className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl p-5 sm:p-6 space-y-4"
+				className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl p-5 sm:p-6 space-y-4 my-auto"
 				onClick={(e) => e.stopPropagation()}
 				role="dialog"
 				aria-modal="true"
@@ -177,9 +368,12 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 						<span className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 flex items-center justify-center">
 							<Pencil size={17} />
 						</span>
-						<h3 id="titulo-editar" className="font-black text-base text-slate-800 dark:text-slate-100">
-							Editar lançamento
-						</h3>
+						<div>
+							<h3 id="titulo-editar" className="font-black text-base text-slate-800 dark:text-slate-100">
+								Editar lançamento
+							</h3>
+							{meta?.grupo_nome && <p className="text-[11px] font-semibold text-slate-400">Grupo {meta.grupo_nome}</p>}
+						</div>
 					</div>
 					<button onClick={onClose} aria-label="Fechar" className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
 						<X size={18} />
@@ -193,28 +387,139 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				) : (
 					<>
 						<label className="block space-y-1">
-							<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Descrição</span>
-							<textarea value={descricao} onChange={(e) => setDescricao(e.target.value)} rows={3} className={`${campo} resize-none`} />
+							<span className={rotulo}>Descrição</span>
+							<textarea value={descricao} onChange={(e) => setDescricao(e.target.value)} rows={2} className={`${campo} resize-none`} />
 						</label>
-						<div className="grid grid-cols-2 gap-3">
-							<label className="space-y-1">
-								<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Valor</span>
-								<InputMoeda value={valor} onChange={(v) => setValor(v)} className={campo} />
-							</label>
-							<label className="space-y-1">
-								<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Data / vencimento</span>
-								<input type="date" value={data} onChange={(e) => setData(e.target.value)} className={campo} />
-							</label>
-						</div>
-						{tipoCategoria && (
+
+						{modo === "SIMPLES" ? (
+							<div className="grid grid-cols-2 gap-3">
+								<label className="space-y-1">
+									<span className={rotulo}>Valor</span>
+									<InputMoeda value={valor} onChange={(v) => setValor(v)} className={campo} />
+								</label>
+								<label className="space-y-1">
+									<span className={rotulo}>Data / vencimento</span>
+									<input type="date" value={data} onChange={(e) => setData(e.target.value)} className={campo} />
+								</label>
+							</div>
+						) : (
+							<>
+								<div className="grid grid-cols-3 gap-3">
+									<label className="space-y-1">
+										<span className={rotulo}>Valor da compra</span>
+										<InputMoeda value={total} onChange={(v) => setTotal(v)} className={campo} />
+									</label>
+									<label className="space-y-1">
+										<span className={rotulo}>Data da compra</span>
+										<input type="date" value={dataCompra} onChange={(e) => setDataCompra(e.target.value)} className={campo} />
+									</label>
+									<label className="space-y-1">
+										<span className={rotulo}>Vencimento</span>
+										<input type="date" value={data} onChange={(e) => setData(e.target.value)} className={campo} />
+									</label>
+								</div>
+
+								<div className="space-y-1.5">
+									<span className={rotulo}>Quem pagou</span>
+									<div className="flex flex-wrap gap-1.5">
+										{modo === "GRUPO"
+											? participantes.map((p) => (
+													<button
+														key={p.id}
+														type="button"
+														disabled={temPagamento && p.id !== (meta?.pago_por_id || "")}
+														onClick={() => setPagadorId(p.id)}
+														className={botaoOpcao(pagadorId === p.id)}>
+														{p.is_user ? "Eu" : p.nome.split(" ")[0]}
+													</button>
+												))
+											: (["VOCE", "AMIGO"] as const).map((q) => (
+													<button
+														key={q}
+														type="button"
+														disabled={temPagamento && q !== (meta?.pago_por || (original.terceiro ? "VOCE" : "AMIGO"))}
+														onClick={() => setPagouAmigo(q)}
+														className={botaoOpcao(pagouAmigo === q)}>
+														{q === "VOCE" ? "Eu" : String(nomeOutro).split(" ")[0]}
+													</button>
+												))}
+									</div>
+									{temPagamento && <p className="text-[11px] text-slate-400">Já tem pagamento registrado: para trocar quem pagou, desfaça o pagamento antes.</p>}
+								</div>
+
+								{modo === "GRUPO" ? (
+									<div className="space-y-1.5">
+										<div className="flex items-center justify-between">
+											<span className={rotulo}>Parte de cada um</span>
+											<button type="button" onClick={() => igualar()} className="text-[11px] font-black text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
+												Dividir igual
+											</button>
+										</div>
+										<div className="space-y-1.5">
+											{participantes.map((p) => {
+												const dentro = incluidos.has(p.id);
+												return (
+													<div key={p.id} className="flex items-center gap-2">
+														<label className="flex items-center gap-2 flex-1 min-w-0 cursor-pointer">
+															<input type="checkbox" checked={dentro} onChange={() => alternarIncluido(p.id)} className="w-4 h-4 accent-indigo-600" />
+															<span className={`text-sm font-bold truncate ${dentro ? "text-slate-800 dark:text-slate-100" : "text-slate-400 line-through"}`}>
+																{p.is_user ? "Você" : p.nome}
+															</span>
+														</label>
+														<div className="w-32">
+															<InputMoeda
+																value={p.valor}
+																disabled={!dentro}
+																onChange={(v) => setParticipantes((prev) => prev.map((x) => (x.id === p.id ? { ...x, valor: v } : x)))}
+																className={`${campo} py-1.5 text-right disabled:opacity-40`}
+															/>
+														</div>
+													</div>
+												);
+											})}
+										</div>
+										<p className={`text-[11px] font-semibold ${Math.abs(somaPartes - totalNum) > 0.01 ? "text-rose-500" : "text-slate-400"}`}>
+											Soma das partes: {moeda(somaPartes)} de {moeda(totalNum)}
+											{Math.abs(somaPartes - totalNum) > 0.01 && ` (falta ${moeda(centavos(totalNum - somaPartes))})`}
+										</p>
+									</div>
+								) : (
+									<div className="grid grid-cols-2 gap-3">
+										<label className="space-y-1">
+											<span className={rotulo}>Parte de {String(nomeOutro).split(" ")[0]}</span>
+											<InputMoeda value={parteOutro} onChange={(v) => setParteOutro(v)} className={campo} />
+										</label>
+										<div className="space-y-1">
+											<span className={rotulo}>Sua parte</span>
+											<p className="px-3 py-2.5 text-sm font-bold text-slate-600 dark:text-slate-300">{moeda(Math.max(0, centavos(totalNum - parteOutroNum)))}</p>
+										</div>
+										<button type="button" onClick={() => setParteOutro(paraTexto(dividirIgual(totalNum, 2)[1]))} className="col-span-2 text-left text-[11px] font-black text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
+											Meio a meio
+										</button>
+									</div>
+								)}
+
+								<div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+									{modo === "GRUPO"
+										? euPaguei
+											? `Você pagou: os outros te devem ${moeda(Math.max(0, valorFinal))}.`
+											: `${pagador?.nome?.split(" ")[0] || "Outra pessoa"} pagou: você deve ${moeda(Math.max(0, valorFinal))}.`
+										: pagouAmigo === "VOCE"
+											? `Você pagou: ${String(nomeOutro).split(" ")[0]} te deve ${moeda(Math.max(0, valorFinal))}.`
+											: `${String(nomeOutro).split(" ")[0]} pagou: você deve ${moeda(Math.max(0, valorFinal))}.`}
+								</div>
+							</>
+						)}
+
+						{tipoCategoria && modo === "SIMPLES" && (
 							<label className="block space-y-1">
-								<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Categoria</span>
+								<span className={rotulo}>Categoria</span>
 								<SeletorCategoria tipo={tipoCategoria} value={categoriaId} onChange={setCategoriaId} className={campo} />
 							</label>
 						)}
 						{jaPago > 0 && (
 							<p className="text-xs text-slate-500 dark:text-slate-400">
-								Já pago/abatido: <strong>{moeda(jaPago)}</strong> — falta {moeda(Math.max(0, lerValor(valor) - jaPago))}.
+								Já pago/abatido: <strong>{moeda(jaPago)}</strong> — falta {moeda(Math.max(0, valorFinal - jaPago))}.
 							</p>
 						)}
 						<div className="flex items-center justify-between gap-2 pt-1">

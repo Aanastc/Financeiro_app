@@ -300,6 +300,8 @@ export default function ImportadorWeb() {
 		metas,
 		contas,
 		dividasAtivas,
+		lancamentosDivisao,
+		grupos,
 		globalConta,
 		saldoExtrato,
 		ajustarSaldoAoSalvar,
@@ -835,7 +837,7 @@ export default function ImportadorWeb() {
 											<th className="p-3 w-32">Valor (R$)</th>
 											<th className="p-3 min-w-[160px]">Categoria / Destino</th>
 											<th className="p-3 min-w-[150px]">Conta / Cartão</th>
-											<th className="p-3 min-w-[130px]">Terceiros (Dívida)</th>
+											<th className="p-3 min-w-[220px]">Terceiros / Divisão</th>
 											<th className="p-3 text-center w-12">Ação</th>
 										</tr>
 									</thead>
@@ -1274,14 +1276,18 @@ export default function ImportadorWeb() {
 													</td>
 
 													{/* TERCEIROS */}
-													<td className="p-3 min-w-[130px]">
+													<td className="p-3 min-w-[220px]">
 														{item.tipo_transacao === "PagamentoFatura" ? (
 															<div className="text-xs font-bold text-slate-400 dark:text-slate-500 italic text-center">-</div>
 														) : (
 															<div className="flex flex-col gap-2">
 																<div className="flex items-center gap-2">
 																	<button 
-																		onClick={() => updateItem(item.id, "terceiro", !item.terceiro)}
+																		onClick={() => {
+																			updateItem(item.id, "terceiro", !item.terceiro);
+																			// "Para terceiro" e "já está na divisão" são caminhos diferentes
+																			if (!item.terceiro) updateItem(item.id, "divisao_tx_id", undefined);
+																		}}
 																		className={`px-3 py-2 rounded-lg font-bold text-xs flex items-center gap-2 transition-colors flex-1 cursor-pointer ${item.terceiro ? 'bg-amber-100 dark:bg-amber-950/20 text-amber-600 dark:text-amber-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'}`}
 																	>
 																		<Users size={14} /> 
@@ -1306,26 +1312,99 @@ export default function ImportadorWeb() {
 																
 																{item.terceiro && (
 																	<select
-																		className="w-full bg-amber-50 dark:bg-amber-950/20 text-amber-700 dark:text-amber-400 outline-none font-bold text-xs p-2 rounded-lg focus:ring-2 focus:ring-amber-300 cursor-pointer"
-																		value={item.contato_id}
+																		className="w-full bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border border-amber-300 dark:border-amber-700 outline-none font-bold text-xs p-2 rounded-lg focus:ring-2 focus:ring-amber-300 cursor-pointer"
+																		value={item.grupo_id ? `GRUPO:${item.grupo_id}` : item.contato_id}
 																		onChange={(e) => {
-																			if (e.target.value === "NOVO_DEVEDOR") {
+																			const v = e.target.value;
+																			if (v === "NOVO_DEVEDOR") {
 																				setIsAddContatoOpen(item.id);
+																			} else if (v.startsWith("GRUPO:")) {
+																				updateItem(item.id, "grupo_id", v.slice(6));
+																				updateItem(item.id, "contato_id", "");
 																			} else {
-																				updateItem(item.id, "contato_id", e.target.value);
+																				updateItem(item.id, "grupo_id", undefined);
+																				updateItem(item.id, "contato_id", v);
 																			}
 																		}}
 																	>
-																		<option value="">
-																			{item.tipo_transacao === "Entrada" 
-																				? "Selecione quem pagou" 
-																				: "Selecione quem deve"
-																			}
+																		<option value="" className="bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100">
+																			{item.tipo_transacao === "Entrada" ? "Selecione quem pagou" : "Quem deve? (pessoa ou grupo)"}
 																		</option>
-																		{contatos.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}
-																		<option value="NOVO_DEVEDOR" className="font-black text-amber-600 dark:text-amber-400">+ Cadastrar Novo Devedor</option>
+																		{item.tipo_transacao !== "Entrada" && (item.total_parcelas || 1) <= 1 && grupos.length > 0 && (
+																			<optgroup label="Dividir igualmente no grupo" className="bg-white text-slate-500 dark:bg-slate-900 dark:text-slate-400">
+																				{grupos.map((g) => (
+																					<option key={g.id} value={`GRUPO:${g.id}`} className="bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100">
+																						Grupo {g.nome} ({g.membros?.length || 0} pessoas)
+																					</option>
+																				))}
+																			</optgroup>
+																		)}
+																		<optgroup label="Uma pessoa" className="bg-white text-slate-500 dark:bg-slate-900 dark:text-slate-400">
+																			{contatos.map((c) => (
+																				<option key={c.id} value={c.id} className="bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100">
+																					{c.nome}
+																				</option>
+																			))}
+																		</optgroup>
+																		<option value="NOVO_DEVEDOR" className="bg-white text-amber-700 dark:bg-slate-900 dark:text-amber-300 font-black">+ Cadastrar Novo Devedor</option>
 																	</select>
 																)}
+
+																{item.terceiro && item.grupo_id && (() => {
+																	const g = grupos.find((x) => x.id === item.grupo_id);
+																	if (!g) return null;
+																	const n = Math.max(1, g.membros?.length || 1);
+																	const parte = Math.floor((item.valor / n) * 100) / 100;
+																	const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+																	return (
+																		<span className="text-[11px] font-semibold leading-snug text-amber-800 dark:text-amber-200">
+																			Dividido em {n}: sua parte {brl(item.valor - parte * (n - 1))} entra como gasto seu e {brl(parte * (n - 1))} ficam a receber no grupo {g.nome}. Dá para ajustar depois no grupo.
+																		</span>
+																	);
+																})()}
+
+																{!item.terceiro && (item.tipo_transacao === "Gasto" || item.tipo_transacao === "Fatura") && lancamentosDivisao.length > 0 && (() => {
+																	const dias = (a: string, b: string) => Math.abs(new Date(`${a}T12:00:00`).getTime() - new Date(`${b}T12:00:00`).getTime()) / 86_400_000;
+																	const usadasEmOutras = new Set(preview.filter((p) => p.id !== item.id && p.divisao_tx_id).map((p) => p.divisao_tx_id));
+																	// Mais parecidas primeiro: valor da compra e data próximos
+																	const opcoes = lancamentosDivisao
+																		.filter((l) => !usadasEmOutras.has(l.id) && dias(l.data, item.data) <= 60)
+																		.map((l) => ({ l, nota: Math.abs(l.valorTotal - item.valor) * 10 + dias(l.data, item.data) }))
+																		.sort((a, b) => a.nota - b.nota)
+																		.slice(0, 30);
+																	const escolhida = lancamentosDivisao.find((l) => l.id === item.divisao_tx_id);
+																	if (opcoes.length === 0 && !escolhida) return null;
+																	const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+																	const minhaParte = escolhida && !escolhida.jaNoExtrato ? Math.max(0, item.valor - escolhida.valor) : null;
+																	return (
+																		<div className="flex flex-col gap-1">
+																			<select
+																				className={`w-full outline-none font-bold text-[11px] p-1.5 rounded-lg cursor-pointer border ${escolhida ? "bg-purple-50 dark:bg-purple-950/30 border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300" : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"}`}
+																				value={item.divisao_tx_id || ""}
+																				onChange={(e) => updateItem(item.id, "divisao_tx_id", e.target.value || undefined)}
+																				title="Se esta compra já foi lançada na Divisão (grupo ou com um amigo), ligue as duas para ela não contar duas vezes"
+																			>
+																				<option value="">Não está na divisão</option>
+																				{[...(escolhida && !opcoes.some((o) => o.l.id === escolhida.id) ? [escolhida] : []), ...opcoes.map((o) => o.l)].map((l) => (
+																					<option key={l.id} value={l.id}>
+																						{Math.abs(l.valorTotal - item.valor) < 0.01 ? "≈ " : ""}
+																						{l.descricao} · {brl(l.valorTotal)} · {new Date(`${l.data}T12:00:00`).toLocaleDateString("pt-BR")}
+																						{l.grupo ? ` · ${l.grupo}` : ""}
+																					</option>
+																				))}
+																			</select>
+																			{escolhida && (
+																				<span className="text-[10px] font-semibold text-purple-700 dark:text-purple-300">
+																					{minhaParte === null
+																						? "Entra o valor cheio (a divisão foi lançada como “já está na fatura”)."
+																						: minhaParte > 0.009
+																							? `Entra só a sua parte: ${brl(minhaParte)} (os ${brl(escolhida.valor)} dos outros já estão na divisão).`
+																							: "Nada novo entra: a compra inteira já está na divisão."}
+																				</span>
+																			)}
+																		</div>
+																	);
+																})()}
 
 																{item.terceiro && item.terceiro_pago && item.vinculo_id && (
 																	<div className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/20 px-2 py-1 rounded-lg text-center border border-emerald-100 dark:border-emerald-900/30 whitespace-nowrap mt-1">

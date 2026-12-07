@@ -1798,6 +1798,45 @@ export const financeService = {
         const parcelas = (divida.parcelas_divida || []).sort((a: any, b: any) => a.numero_parcela - b.numero_parcela);
         const pendentes = parcelas.filter((p: any) => p.status === 'pendente');
 
+        // Parcelas já marcadas como pagas sem data (ex.: renegociação de cartão importada ou
+        // "paguei até a parcela N"): procura o débito no extrato só para registrar quando e
+        // quanto foi pago. Mesmo mês do vencimento ou o anterior (pagamento adiantado).
+        // Não muda o status de nada.
+        const palavrasDivida = ["empr", "parcela", "finan", "acordo", "reneg", "boleto", "cartao", "cartão"];
+        const pagasSemData = parcelas.filter((p: any) => p.status === 'paga' && !p.data_pagamento);
+        if (pagasSemData.length > 0) {
+          const { data: ligadas } = await supabase.from("pagamentos_divida").select("parcela_id").eq("divida_id", divida.id);
+          const comPagamento = new Set((ligadas || []).map((l: any) => l.parcela_id));
+          for (const p of pagasSemData) {
+            if (comPagamento.has(p.id)) continue;
+            const pVal = Math.abs(Number(p.valor_esperado || 0));
+            const venc = String(p.data_vencimento || "").slice(0, 7);
+            const [ano, mes] = venc.split("-").map(Number);
+            const mesAnterior = ano && mes ? `${mes === 1 ? ano - 1 : ano}-${String(mes === 1 ? 12 : mes - 1).padStart(2, "0")}` : "";
+            const tx = txs.find((t) => {
+              if (jaUsadas.has(t.id)) return false;
+              const tDesc = (t.descricao || "").toLowerCase();
+              const tMes = String(t.data || "").slice(0, 7);
+              const valorCompativel = Math.abs(Math.abs(Number(t.valor || 0)) - pVal) <= 0.5;
+              const descMatches =
+                (instLower && tDesc.includes(instLower) && palavrasDivida.some((w) => tDesc.includes(w))) ||
+                (descDividaLower && tDesc.includes(descDividaLower));
+              return valorCompativel && descMatches && (tMes === venc || tMes === mesAnterior);
+            });
+            if (!tx) continue;
+            jaUsadas.add(tx.id);
+            await this.gravarDadosPagamentoParcela(p.id, tx.data, Math.abs(Number(tx.valor)));
+            await supabase.from("pagamentos_divida").insert([{
+              divida_id: divida.id,
+              parcela_id: p.id,
+              transacao_id: tx.id,
+              valor_pago: Math.abs(Number(tx.valor)),
+              data_pagamento: tx.data,
+              tipo_pagamento: 'parcela'
+            }]);
+          }
+        }
+
         // Para cada parcela pendente, verificar se existe um débito correspondente próximo da data de vencimento
         for (const p of pendentes) {
           const matchingTx = txs.find(t => {

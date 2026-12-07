@@ -20,6 +20,7 @@ import { supabase } from "../../../../packages/services/supabase";
 import { notificarDivisaoPorEmail } from "../../../../packages/services/convite.service";
 import { notificacoesService } from "../../../../packages/services/notificacoes.service";
 import { procurarParecidos, textoAviso } from "../lib/duplicados";
+import SeletorLancamentoExtrato from "./divisao/SeletorLancamentoExtrato";
 import type { Grupo, GrupoMembro } from "../../../../packages/services/despesas-compartilhadas.service";
 
 /* ============================================================================
@@ -79,6 +80,12 @@ interface Rascunho {
 	dataPrimeiroVencimento?: string | null;
 	/** Quando true, empurra o 1º vencimento para o mês seguinte (ex.: fatura do cartão já fechou) */
 	faturaFechada?: boolean;
+	/** Como você pagou: no cartão (vence com a fatura) ou à vista no Pix/débito (vence na data da compra) */
+	formaPagamento?: "CARTAO" | "PIX";
+	/** Pix/débito: até quando a outra pessoa deve te pagar (AAAA-MM-DD). Vazio = no dia da compra */
+	prazoPix?: string | null;
+	/** Lançamento do extrato que é esta compra (Pix/débito já importado) */
+	extratoTxId?: string | null;
 	opcionaisDecididos: boolean;
 	/** Já perguntamos se a divisão é dentro de um grupo em que a pessoa está */
 	grupoDecidido: boolean;
@@ -199,6 +206,30 @@ const lerData = (texto: string): string | null => {
 const todasAsDatas = (texto: string) =>
 	[...semAcento(texto).matchAll(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g)].map((m) => lerData(m[0])).filter(Boolean) as string[];
 
+/** "me paga até dia 20", "pagar até 20/12", "prazo até o dia 10" (texto sem acento) */
+const PRAZO_RE_G =
+	/\b(?:(?:ela|ele)\s+)?(?:me\s+)?(?:paga|pagar|pague|paguem|devolve|devolver|prazo)\s+(?:(?:para|pra)\s+(?:me\s+)?pagar\s+)?ate\s+(?:o\s+)?(?:dia\s+)?\d{1,2}(?:[/.]\d{1,2}(?:[/.]\d{2,4})?)?\b/g;
+
+/** Prazo de pagamento da outra pessoa: "até 20/12" ou "até dia 10" (próximo dia 10 depois da compra). */
+const lerPrazo = (texto: string, dataCompra: string): string | null => {
+	const trecho = semAcento(texto).match(new RegExp(PRAZO_RE_G.source))?.[0];
+	if (!trecho) return null;
+	const completa = lerData(trecho);
+	if (completa) {
+		if (completa >= dataCompra) return completa;
+		// "até 10/01" numa compra de dezembro: é janeiro do ano seguinte
+		const semAno = !/\d{1,2}[/.]\d{1,2}[/.]\d{2,4}/.test(trecho);
+		const proximoAno = `${Number(completa.slice(0, 4)) + 1}${completa.slice(4)}`;
+		return semAno && proximoAno >= dataCompra ? proximoAno : null;
+	}
+	const dia = Number(trecho.match(/(\d{1,2})\s*$/)?.[1]);
+	if (!(dia >= 1 && dia <= 31)) return null;
+	const [a, m, d] = dataCompra.split("-").map(Number);
+	const alvo = new Date(a, m - 1 + (dia > d ? 0 : 1), 1);
+	const ultimo = new Date(alvo.getFullYear(), alvo.getMonth() + 1, 0).getDate();
+	return `${alvo.getFullYear()}-${pad(alvo.getMonth() + 1)}-${pad(Math.min(dia, ultimo))}`;
+};
+
 /** "R$ 1.600,00", "320", "320,5", "45.90" -> número */
 const lerValor = (texto: string): number | null => {
 	const m = String(texto).match(/(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i);
@@ -229,6 +260,8 @@ const rascunhoVazio = (): Rascunho => ({
 	diaVencimento: null,
 	dataPrimeiroVencimento: null,
 	faturaFechada: false,
+	formaPagamento: "CARTAO",
+	extratoTxId: null,
 	opcionaisDecididos: false,
 	grupoDecidido: false,
 	itens: [],
@@ -355,7 +388,10 @@ const gerarLancamentos = (r: Rascunho): Lancamento[] => {
 			out.push({
 				itemId: i.id,
 				data:
-					dia > 0 || r.dataPrimeiroVencimento
+					// Pix/débito à vista: a parte do outro vence no dia da compra (parcelado: mesmo dia nos meses seguintes)
+					r.formaPagamento === "PIX"
+						? somarMeses(r.prazoPix && r.prazoPix >= i.dataCompra ? r.prazoPix : i.dataCompra, p)
+						: dia > 0 || r.dataPrimeiroVencimento
 						? vencimento(i.dataCompra, dia || 1, p, r.dataPrimeiroVencimento, Boolean(r.faturaFechada))
 						: somarMeses(i.dataCompra, p + (r.faturaFechada ? 1 : 0)),
 				descricao: n > 1 ? `${i.descricao} (${p + 1}/${n})` : i.descricao,
@@ -495,7 +531,8 @@ export default function ChatAcordosIaModal({
 			return "valorOutro";
 		if (!r.quemPagou) return "quemPagou";
 		if (r.quemPagou === "EU" && r.jaNoExtrato === null) return "extrato";
-		if (r.quemPagou === "EU" && !r.opcionaisDecididos) return "opcionais";
+		// Opcional só faz sentido com várias compras (a pessoa recusa uma delas)
+		if (r.quemPagou === "EU" && !r.opcionaisDecididos && r.itens.length > 1) return "opcionais";
 		return "confirmar";
 	};
 
@@ -508,11 +545,26 @@ export default function ChatAcordosIaModal({
 		const varios = r.itens.length > 1;
 		const g = grupos.find((x) => x.id === r.grupoId) || null;
 		switch (p) {
-			case "itens":
+			case "itens": {
+				const exemplos = r.grupoId
+					? [
+							"Supermercado 561,38 no pix dia 05/12",
+							"Uber 42,90 no cartão, dividir igual",
+							"Airbnb 1.200 em 4x no cartão",
+						]
+					: [
+							`Jantar 180,00 meio a meio com ${r.pessoaNome ? pn : "a Julia"}, paguei no pix`,
+							`Tênis 450 em 3x no cartão, ${r.pessoaNome ? pn : "ela"} me paga tudo`,
+							"Ifood 86,50 ontem, cada um paga metade",
+						];
 				return {
 					texto:
-						"O que você quer dividir? Me mande a **descrição e o valor** de cada compra (pode ser uma por linha).\n\nSe for um acordo com cronograma de pagamentos, é só colar o texto.",
+						"O que você quer dividir? Me mande a **descrição e o valor** de cada compra (pode ser uma por linha). Se quiser, já diga a data, como pagou (pix ou cartão, parcelas) e como dividir.\n\n" +
+						`**Exemplos${r.grupoId ? " para o grupo" : ""}:**\n` +
+						exemplos.map((e) => `• ${e}`).join("\n") +
+						"\n\nSe for um acordo com cronograma de pagamentos, é só colar o texto.",
 				};
+			}
 			case "pessoa":
 				return {
 					texto: `${r.modo === "ACORDO" ? "Com quem é esse acordo?" : "Com quem você vai dividir?"} Escolha abaixo ou escreva o nome (se for alguém novo, eu cadastro).`,
@@ -586,6 +638,24 @@ export default function ChatAcordosIaModal({
 						{ rotulo: varios ? "Meio a meio em tudo" : "Meio a meio", aplicar: (x) => aplicarEmTodos(x, "divisao", "IGUAL") },
 						{ rotulo: "Valor exato", aplicar: (x) => aplicarEmTodos(x, "divisao", "VALOR") },
 						{ rotulo: "Porcentagem", aplicar: (x) => aplicarEmTodos(x, "divisao", "PERCENTUAL") },
+						{
+							rotulo: `${pn} pagou, eu devo tudo`,
+							aplicar: (x) => ({
+								...x,
+								quemPagou: "OUTRO",
+								jaNoExtrato: false,
+								opcionaisDecididos: true,
+								itens: x.itens.map((i) => (i.divisao ? i : { ...i, divisao: "VALOR", valorOutro: 0, percentualOutro: null })),
+							}),
+						},
+						{
+							rotulo: `Eu paguei, ${pn} me deve tudo`,
+							aplicar: (x) => ({
+								...x,
+								quemPagou: "EU",
+								itens: x.itens.map((i) => (i.divisao ? i : { ...i, divisao: "VALOR", valorOutro: i.valorTotal || 0, percentualOutro: null })),
+							}),
+						},
 					],
 				};
 			case "valorOutro": {
@@ -596,8 +666,28 @@ export default function ChatAcordosIaModal({
 					texto:
 						item.divisao === "PERCENTUAL"
 							? `Quantos **%** de ${item.descricao} (${moeda(item.valorTotal || 0)}) ficam para ${pn}?`
-							: `Quanto de **${item.descricao}** (${moeda(item.valorTotal || 0)}) fica para ${pn}?`,
-					chips: [{ rotulo: "Meio a meio neste", aplicar: (x) => ({ ...x, itens: x.itens.map((i) => (i.id === item.id ? { ...i, divisao: "IGUAL" } : i)) }) }],
+							: `Quanto de **${item.descricao}** (${moeda(item.valorTotal || 0)}) é de ${pn}? (o consumo dela, não importa quem pagou)\n\nPode escrever também: "eu devo a ela o valor total", "ela me deve 50", "é tudo meu".`,
+					chips: [
+						{ rotulo: "Meio a meio neste", aplicar: (x) => ({ ...x, itens: x.itens.map((i) => (i.id === item.id ? { ...i, divisao: "IGUAL" } : i)) }) },
+						{
+							rotulo: `É tudo meu (${pn} pagou, eu devo tudo)`,
+							aplicar: (x) => ({
+								...x,
+								quemPagou: "OUTRO",
+								jaNoExtrato: false,
+								opcionaisDecididos: true,
+								itens: x.itens.map((i) => (i.id === item.id ? { ...i, divisao: "VALOR", valorOutro: 0, percentualOutro: null } : i)),
+							}),
+						},
+						{
+							rotulo: `É tudo de ${pn} (eu paguei, ${pn} me deve tudo)`,
+							aplicar: (x) => ({
+								...x,
+								quemPagou: "EU",
+								itens: x.itens.map((i) => (i.id === item.id ? { ...i, divisao: "VALOR", valorOutro: i.valorTotal || 0, percentualOutro: null } : i)),
+							}),
+						},
+					],
 				};
 			}
 			case "quemPagou":
@@ -729,8 +819,11 @@ export default function ChatAcordosIaModal({
 				const item = r.itens.find(
 					(i) => (i.divisao === "VALOR" && i.valorOutro === null) || (i.divisao === "PERCENTUAL" && i.percentualOutro === null),
 				)!;
-				const v = curto ? lerValor(texto) : null;
-				if (!v) return null;
+				// "nada" / "zero" / "0" e "tudo" / "o total"
+				const zero = curto && /^\s*(?:r\$\s*)?(?:nada|zero|0+(?:[.,]0+)?|nenhum\w*)\s*\.?\s*$/.test(t);
+				const tudoP = curto && /^\s*(?:tudo|o\s+total|total|todo\s+o\s+valor|100\s*%?)\s*\.?\s*$/.test(t);
+				const v = zero ? 0 : tudoP ? (item.divisao === "PERCENTUAL" ? 100 : item.valorTotal || 0) : curto ? lerValor(texto) : null;
+				if (v === null || v === undefined) return null;
 				if (item.divisao === "PERCENTUAL" && v > 100) return null;
 				if (item.divisao === "VALOR" && v > (item.valorTotal || 0)) return null;
 				return {
@@ -875,6 +968,12 @@ export default function ChatAcordosIaModal({
 		};
 		if (r.quemPagou === "OUTRO") r = { ...r, jaNoExtrato: false, opcionaisDecididos: true };
 		if (itensIa.some((i) => i.opcional)) r = { ...r, opcionaisDecididos: true };
+		// "paguei no pix / débito / à vista": sem fatura, vence na data da compra
+		if (b.formaPagamento === "PIX") {
+			r = { ...aplicarEmTodos(r, "parcelas", 1, false), formaPagamento: "PIX", diaVencimento: null, dataPrimeiroVencimento: null, faturaFechada: false };
+		} else if (b.formaPagamento === "CARTAO") {
+			r = { ...r, formaPagamento: "CARTAO", extratoTxId: null };
+		}
 
 		const g = typeof b.grupoNome === "string" ? encontrarGrupo(`grupo ${b.grupoNome}`) : null;
 		if (g && g.id !== r.grupoId) r = definirGrupo(r, g, b.pessoaNome || "");
@@ -909,7 +1008,7 @@ ${texto}
 """
 
 Atualize o rascunho com as informações da nova mensagem e responda SOMENTE um JSON:
-{ "rascunho": { "modo", "pessoaNome", "grupoNome", "quemPagou", "jaNoExtrato", "diaVencimento", "tipoRelacao", "itens": [...], "cronograma": [...], "creditos": [...] }, "comentario": string ou null }
+{ "rascunho": { "modo", "pessoaNome", "grupoNome", "quemPagou", "jaNoExtrato", "formaPagamento", "diaVencimento", "tipoRelacao", "itens": [...], "cronograma": [...], "creditos": [...] }, "comentario": string ou null }
 
 Regras:
 - Mantenha tudo o que já está preenchido, a não ser que o usuário peça para mudar. NUNCA invente valores: use null quando não souber.
@@ -920,6 +1019,13 @@ Regras:
 - "pessoaNome": nome da OUTRA pessoa (nunca o próprio usuário). "grupoNome": se citar um grupo.
 - "quemPagou": "EU" se o usuário pagou, "OUTRO" se a outra pessoa pagou.
 - "jaNoExtrato": true se a compra já está/vai estar no extrato ou fatura do usuário.
+- Pix, débito, dinheiro ou transferência é sempre à vista: "parcelas" 1.
+- "valorOutro" é o CONSUMO da outra pessoa na compra (não quem pagou). Exemplos:
+  * "eu devo a ela o valor total" / "é tudo meu" / "ela pagou e é só meu" → "quemPagou": "OUTRO", "divisao": "VALOR", "valorOutro": 0.
+  * "ela me deve tudo" / "é tudo dela" (e o usuário pagou) → "quemPagou": "EU", "divisao": "VALOR", "valorOutro": valorTotal.
+  * "eu devo 50 pra ela" → "quemPagou": "OUTRO", "divisao": "VALOR", "valorOutro": valorTotal − 50.
+  * "ela me deve 50" → "quemPagou": "EU", "divisao": "VALOR", "valorOutro": 50.
+- "formaPagamento": "PIX" se o usuário pagou à vista por Pix, débito, dinheiro ou transferência (não tem fatura nem parcelas); "CARTAO" se foi no cartão de crédito; null se não disse.
 - ACORDO: "cronograma": [{ "data": "DD/MM" ou "DD/MM/AAAA", "valor", "observacao", "pago" }], "tipoRelacao": "DEVO_PARA_ELE" ou "ELE_ME_DEVE".
   * Cada item do cronograma é UMA parcela com o seu valor CHEIO (ex.: celular R$ 333,50 + seguro R$ 48,45 = R$ 381,95). Não junte empréstimos ou adiantamentos no valor da parcela.
   * "creditos": [{ "data", "valor", "descricao" }] = dinheiro que já foi EMPRESTADO, ADIANTADO ou transferido a mais e que vai ABATER das próximas parcelas.
@@ -941,44 +1047,134 @@ Regras:
 	};
 
 	/**
-	 * Sem IA: entende listas como "Mercado 120,50" ou "Descrição" + "R$ 18,90 (Opcional)"
-	 * na linha de baixo. Linhas longas sem "R$" são tratadas como instrução, não item.
+	 * Sem IA: entende listas como "Mercado 120,50", "Supermercado 561,38 no pix dia 05/12",
+	 * "Tênis 450 em 3x no cartão, ela me paga tudo" ou "Descrição" + "R$ 18,90 (Opcional)"
+	 * na linha de baixo. De cada linha sai a descrição limpa (sem "no pix", "dia 05/12",
+	 * "meio a meio"...) e o que der para entender: data, parcelas e divisão.
+	 * Linhas longas sem "R$" são tratadas como instrução, não item.
 	 */
 	const itensLocais = (texto: string): ItemDivisao[] => {
 		const itens: ItemDivisao[] = [];
 		let descricaoPendente = "";
+		const nomesConhecidos = [
+			...contatos.map((c) => c.nome),
+			...(grupoAtual?.membros || []).map((m) => m.nome),
+			rascunho.pessoaNome || "",
+		]
+			.map((n) => semAcento(String(n || "")).split(/\s+/)[0])
+			.filter((n) => n && n.length >= 3);
+		const escapar = (n: string) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const nomeRe = nomesConhecidos.length ? `(?:ela|ele|${nomesConhecidos.map(escapar).join("|")})` : "(?:ela|ele)";
 		for (const bruta of texto.split(/\n|;/)) {
 			const l = bruta.trim();
 			if (!l) continue;
+			const f = semAcento(l);
 			const temReal = /r\$/i.test(l);
 			const opcional = /\(?\s*opcional\s*\)?/i.test(l);
-			const semOpcional = l.replace(/\(?\s*opcional\s*\)?/gi, "").trim();
-			const terminaComNumero = /\d[\d.,]*\s*$/.test(semOpcional);
-			const palavras = semOpcional.split(/\s+/).length;
-			const ehLinhaDeValor = temReal || (terminaComNumero && palavras <= 8);
+			const semDatasEParcelas = f
+				.replace(/\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b/g, " ")
+				.replace(/\b\d{1,3}\s*(?:x|vezes|parcelas?|%)/g, " ")
+				.replace(/\bdia\s+\d{1,2}\b/g, " ");
+			const palavras = l.split(/\s+/).length;
+			const ehLinhaDeValor = temReal || (/\d/.test(semDatasEParcelas) && palavras <= 16);
 			if (!ehLinhaDeValor) {
 				descricaoPendente = l;
 				continue;
 			}
-			const v = lerValor(semOpcional.replace(/\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b/g, "").replace(/^.*?(?=r\$)/i, ""));
-			let descricao = semOpcional
-				.replace(/\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b/g, "")
-				.replace(/(?:r\$\s*)?\d[\d.,]*\s*$/i, "")
-				.replace(/r\$\s*$/i, "")
-				.replace(/[-—–:]+\s*$/, "")
+
+			// Valor: o que vem depois de "R$", ou o primeiro número que não é data, parcela ou %
+			const v = temReal ? lerValor(l.replace(/^.*?(?=r\$)/i, "")) : lerValor(semDatasEParcelas);
+
+			// Descrição: tira do texto original tudo o que já foi entendido
+			const lixo: RegExp[] = [
+				/\(?\s*opcional\s*\)?/g,
+				/r\$\s*\d[\d.,]*/g,
+				/\b(?:no|na|em|dia|de)?\s*\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b/g,
+				/\b(?:foi\s+)?(?:parcelad[oa]\s+)?(?:em\s+)?\d{1,2}\s*(?:x|vezes|parcelas?)\b/g,
+				/\b(?:eu\s+)?paguei\b/g,
+				/\b(?:no|na|via|pelo|pela|por|com|em)?\s*(?:pix|debito|dinheiro|especie|transferencia|ted)\b/g,
+				/\b(?:no|na|pelo|com\s+o)?\s*cartao(?:\s+de\s+credito)?\b/g,
+				/\b(?:foi\s+)?a\s+vista\b/g,
+				/\b(?:dividir|dividido|divide|divido|rachar|rachado)(?:\s+(?:meio a meio|igual(?:mente)?|no meio|entre\s+(?:nos|todos|a gente)))?\b/g,
+				/\bcada\s+um\s+paga\s+(?:a\s+)?metade\b/g,
+				/\bmeio a meio\b|\bmetade\b|\bigualmente\b|\bigual\b/g,
+				PRAZO_RE_G,
+				/\beu\s+(?:que\s+)?(?:devo|to devendo|estou devendo)(?:\s+(?:a|pra|para))?(?:\s+(?:ela|ele))?(?:\s+o)?(?:\s+valor)?(?:\s+(?:total|tudo|todo|inteiro))?(?:\s+disso)?\b/g,
+				/\b(?:e|eh|foi)\s+(?:tudo\s+|so\s+)?(?:meu|minha|dela|dele)\b|\btudo\s+(?:meu|dela|dele)\b/g,
+				/\bme\s+deve\s+(?:tudo|o\s+total|o\s+valor\s+total)\b/g,
+				new RegExp(String.raw`\b${nomeRe}\s+(?=(?:me\s+)?(?:paga|pagar|pague|devolve)\s+ate\b)`, "g"),
+				new RegExp(String.raw`\b${nomeRe}\s+me\s+paga\s+(?:tudo|o\s+total|tudo\s+sozinh[oa])\b`, "g"),
+				new RegExp(String.raw`\b(?:eu|${nomeRe})\s+pag[ao]\s+\d{1,3}\s*%`, "g"),
+				new RegExp(String.raw`\b(?:(?:a|o|quem)\s+)?${nomeRe}\s+(?:que\s+)?pagou\b|\bquem\s+pagou\s+foi\s+(?:a\s+|o\s+)?${nomeRe}\b`, "g"),
+				new RegExp(String.raw`\bcom\s+(?:a\s+|o\s+)?${nomeRe}\b`, "g"),
+				/\b(?:hoje|ontem)\b/g,
+			];
+			// Corta os trechos no texto original (semAcento mantém o tamanho quando o texto já vem composto)
+			const corte = l.normalize("NFC");
+			const fc = corte.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+			const marcas =fc.length === corte.length ? fc : null;
+			let descricao = corte;
+			if (marcas) {
+				const remover: Array<[number, number]> = [];
+				for (const re of lixo) for (const m of marcas.matchAll(re)) if (m[0].trim()) remover.push([m.index!, m.index! + m[0].length]);
+				// Valor sem "R$": o primeiro número com cara de dinheiro
+				if (!temReal && v) {
+					const numeros = [...marcas.matchAll(/(?<![\d/.,])\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?(?![\d/x%]|\s*(?:x|vezes|parcelas?|%))|(?<![\d/.,])\d+(?:[.,]\d{1,2})?(?![\d/x%]|\s*(?:x|vezes|parcelas?|%))/g)];
+					const alvo = numeros.find((m) => Math.abs((lerValor(m[0]) || 0) - v) < 0.001);
+					if (alvo) remover.push([alvo.index!, alvo.index! + alvo[0].length]);
+				}
+				const chars = corte.split("");
+				for (const [a, b] of remover) for (let k = a; k < b; k++) chars[k] = "\u0000";
+				descricao = chars.join("").replace(/\u0000+/g, " ");
+			} else {
+				descricao = corte.replace(/r\$\s*\d[\d.,]*/gi, " ").replace(/\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b/g, " ");
+			}
+			descricao = descricao
+				.replace(/\s+/g, " ")
+				.replace(/(\s*[,;:—–-]\s*)+/g, ", ")
+				.replace(/\b(?:dia|no|na|em|de|e|foi|com|pra|para)\s*(?=,|$)/gi, "")
+				.replace(/^[\s,;:—–-]+|[\s,;:—–-]+$/g, "")
+				.replace(/(?:,\s*)+$/g, "")
 				.trim();
-			if (!descricao) descricao = descricaoPendente;
+			// Depois de tirar "dia" do fim, pode sobrar outra palavra solta
+			descricao = descricao.replace(/\s+\b(?:dia|no|na|em|de|e|foi|com)\b\s*$/i, "").replace(/[\s,]+$/, "").trim();
+			if (!descricao || !/[a-zà-ÿ]/i.test(descricao)) descricao = descricaoPendente;
 			descricaoPendente = "";
 			if (!v || !descricao) continue;
+
+			// O que a linha já diz sobre a compra
+			let parcelas: number | null = null;
+			const ehDimensao = /\d+\s*x\s*\d+/.test(f);
+			const nParc = !ehDimensao ? f.match(/\b(\d{1,2})\s*(?:x|vezes|parcelas)\b/) : null;
+			if (nParc && Number(nParc[1]) >= 1 && Number(nParc[1]) <= 48) parcelas = Number(nParc[1]);
+			else if (/\b(pix|debito|dinheiro|especie|transferencia|ted)\b|\ba\s+vista\b|\bavista\b/.test(f)) parcelas = 1;
+
+			let divisao: Divisao | null = null;
+			let valorOutro: number | null = null;
+			let percentualOutro: number | null = null;
+			const euPago = f.match(/\beu\s+pago\s+(\d{1,3})\s*%/);
+			const outroPaga = f.match(new RegExp(String.raw`\b${nomeRe}\s+paga\s+(\d{1,3})\s*%`));
+			if (new RegExp(String.raw`\b${nomeRe}\s+me\s+paga\s+(?:tudo|o\s+total)`).test(f)) {
+				divisao = "VALOR";
+				valorOutro = v;
+			} else if (euPago && Number(euPago[1]) <= 100) {
+				divisao = "PERCENTUAL";
+				percentualOutro = 100 - Number(euPago[1]);
+			} else if (outroPaga && Number(outroPaga[1]) <= 100) {
+				divisao = "PERCENTUAL";
+				percentualOutro = Number(outroPaga[1]);
+			} else if (/meio a meio|metade|igual|\bdividir\b|\brachar\b|50\s*%/.test(f)) divisao = "IGUAL";
+
 			itens.push({
 				id: novoId(),
 				descricao: descricao.length > 90 ? `${descricao.slice(0, 87).trim()}...` : descricao,
 				valorTotal: v,
-				dataCompra: lerData(l),
-				parcelas: null,
-				divisao: null,
-				valorOutro: null,
-				percentualOutro: null,
+				// A data do prazo ("me paga até 20/12") não é a data da compra
+				dataCompra: lerData(semAcento(l).replace(PRAZO_RE_G, " ")),
+				parcelas,
+				divisao,
+				valorOutro,
+				percentualOutro,
 				opcional,
 			});
 		}
@@ -999,6 +1195,19 @@ Regras:
 		if (venc && Number(venc[1]) <= 31) x = { ...x, diaVencimento: Number(venc[1]) };
 		if (/meio a meio|metade|divid\w*\s+entre\s+(?:eu|mim)/.test(t)) x = aplicarEmTodos(x, "divisao", "IGUAL");
 		if (/\b(eu paguei|paguei)\b/.test(t)) x = { ...x, quemPagou: "EU" };
+		else if (/\b(?!quem\b|eu\b)[a-z]{3,}\s+(?:que\s+)?pagou\b|\b(ela|ele)\s+pagou\b|\bquem\s+pagou\s+foi\s+(?!eu\b)/.test(t)) x = { ...x, quemPagou: "OUTRO", jaNoExtrato: false, opcionaisDecididos: true };
+		// Forma de pagamento: Pix/débito/dinheiro = à vista sem fatura; cartão = fatura
+		const pix = /\b(pix|debito|dinheiro|especie|transferencia|ted)\b/.test(t);
+		const cartao = /\bcartao\b|\bcredito\b/.test(t);
+		if (pix && !cartao) {
+			x = { ...aplicarEmTodos(x, "parcelas", 1), formaPagamento: "PIX", diaVencimento: null, dataPrimeiroVencimento: null, faturaFechada: false };
+		} else if (cartao && !pix) x = { ...x, formaPagamento: "CARTAO" };
+		// Pagou no Pix ou no cartão: quem pagou foi você, a não ser que diga o contrário
+		if ((pix || cartao) && !x.quemPagou) x = { ...x, quemPagou: "EU" };
+		// "ela me paga até dia 20" / "até 20/12": prazo da parte dela (compra à vista)
+		const prazo = lerPrazo(texto, x.itens[0]?.dataCompra || hojeISO());
+		if (prazo) x = { ...x, prazoPix: prazo };
+		if (/\b(dividir|rachar)\b(?!\s+em\s+\d)|\bigualmente\b|cada um paga/.test(t)) x = aplicarEmTodos(x, "divisao", "IGUAL");
 		if (!x.pessoaNome) {
 			const g = encontrarGrupo(texto);
 			if (g) x = definirGrupo(x, g, texto);
@@ -1139,6 +1348,85 @@ Regras:
 		return alterou ? x : null;
 	};
 
+	/**
+	 * Frases sobre quem deve para quem, em qualquer momento da conversa:
+	 *  - "eu devo a ela o valor total" / "é tudo meu" / "ela que pagou, é só meu" → ela pagou e você deve tudo
+	 *  - "eu devo 50 pra ela" → ela pagou e você deve 50
+	 *  - "ela me deve tudo" / "é tudo dela" / "ela paga tudo" → você pagou e ela deve tudo
+	 *  - "ela me deve 50" → você pagou e ela deve 50
+	 * Vale para as compras ainda sem divisão definida (ou todas, se já estiverem definidas).
+	 */
+	const quemDeveLocal = (texto: string, r: Rascunho, ignorarNumero = false): { rascunho: Rascunho; aviso: string } | null => {
+		if (r.modo !== "DIVISAO" || r.itens.length === 0) return null;
+		const t = semAcento(texto);
+		const pn = semAcento(r.pessoaNome || "").split(/\s+/)[0];
+		const outro = `(?:ela|ele${pn.length >= 3 ? `|${pn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : ""})`;
+		const euDevo =
+			/\beu\s+(?:que\s+)?(?:devo|to devendo|estou devendo|fico devendo)\b|\b(?:tenho|preciso)\s+(?:que\s+|de\s+)?(?:pagar|devolver)\b|\bdevo\s+(?:a|pra|para)\s/.test(t) ||
+			new RegExp(String.raw`\b${outro}\s+(?:que\s+)?pagou\b`).test(t);
+		const eleDeve =
+			/\bme\s+deve\b/.test(t) || new RegExp(String.raw`\b${outro}\s+(?:que\s+)?(?:deve|me\s+paga|paga|vai\s+(?:me\s+)?pagar|tem\s+que\s+(?:me\s+)?pagar|me\s+devolve)\b`).test(t);
+		const tudoMeu = /\b(?:e|eh|foi)\s+(?:tudo\s+|so\s+)?(?:meu|minha|pra\s+mim)\b|\btudo\s+meu\b|\bso\s+meu\b|\bso\s+pra\s+mim\b/.test(t);
+		const tudoDele = new RegExp(String.raw`\b(?:e|eh|foi)\s+(?:tudo\s+|so\s+)?(?:dela|dele|pra\s+${outro})\b|\btudo\s+(?:dela|dele)\b`).test(t);
+		const ehTudo = /\b(tudo|total|todo\s+o\s+valor|valor\s+(?:todo|total|inteiro|cheio)|inteiro|integral|100\s*%)\b/.test(t);
+		const numero = ignorarNumero ? null : lerValor(t.replace(/\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b/g, " ").replace(/\d+\s*%/g, " "));
+
+		let sentido: "EU_DEVO" | "ELE_DEVE" | null = null;
+		if (tudoMeu || (euDevo && !eleDeve)) sentido = "EU_DEVO";
+		else if (tudoDele || (eleDeve && !euDevo)) sentido = "ELE_DEVE";
+		if (!sentido) return null;
+		// Porcentagem ("ela paga 30%") e "meio a meio" ficam com os outros leitores
+		if (/\d\s*%|meio a meio|metade/.test(t) && !/100\s*%/.test(t)) return null;
+		const tudo = ehTudo || tudoMeu || tudoDele;
+		// "eu devo ela" / "ela que pagou" sem valor e sem "tudo": só diz quem pagou
+		const soQuemPagou = !tudo && !numero;
+
+		const alvos = r.itens.filter((i) => !i.divisao || (i.divisao === "VALOR" && i.valorOutro === null) || (i.divisao === "PERCENTUAL" && i.percentualOutro === null));
+		const ids = new Set((alvos.length ? alvos : r.itens).map((i) => i.id));
+		const nome = r.pessoaNome?.split(" ")[0] || "a outra pessoa";
+		let itens = r.itens;
+		if (!soQuemPagou) {
+			itens = r.itens.map((i) => {
+				if (!ids.has(i.id)) return i;
+				const total = i.valorTotal || 0;
+				// valorOutro = consumo da outra pessoa
+				const valorOutro =
+					sentido === "EU_DEVO" ? (tudo ? 0 : Math.max(0, centavos(total - (numero || 0)))) : tudo ? total : Math.min(total, numero || 0);
+				return { ...i, divisao: "VALOR" as Divisao, valorOutro, percentualOutro: null };
+			});
+		}
+		const novo: Rascunho =
+			sentido === "EU_DEVO"
+				? { ...r, itens, quemPagou: "OUTRO", jaNoExtrato: false, opcionaisDecididos: true }
+				: { ...r, itens, quemPagou: "EU" };
+		const valorDevido = itens.filter((i) => ids.has(i.id)).reduce((s, i) => s + (sentido === "EU_DEVO" ? (i.valorTotal || 0) - (i.valorOutro || 0) : i.valorOutro || 0), 0);
+		const aviso = soQuemPagou
+			? sentido === "EU_DEVO"
+				? `Certo: ${nome} pagou.`
+				: "Certo: você pagou."
+			: sentido === "EU_DEVO"
+				? `Certo: ${nome} pagou e você deve ${moeda(valorDevido)} para ela.`
+				: `Certo: você pagou e ${nome} te deve ${moeda(valorDevido)}.`;
+		return { rascunho: novo, aviso };
+	};
+
+	/** "Entendi: Concerto banheiro — R$ 420,00 · 05/12 · Pix · meio a meio." */
+	const resumoEntendido = (r: Rascunho) => {
+		const linhas = r.itens.map((i) => {
+			const partes = [`${i.descricao} — ${moeda(i.valorTotal || 0)}`];
+			if (i.dataCompra) partes.push(dataBR(i.dataCompra).slice(0, 5));
+			if (i.parcelas === 1) partes.push(r.formaPagamento === "PIX" ? "Pix (à vista)" : "à vista");
+			else if (i.parcelas) partes.push(`${i.parcelas}x`);
+			if (i.divisao === "IGUAL") partes.push("meio a meio");
+			else if (i.divisao === "VALOR" && i.valorOutro !== null) partes.push(`${i.valorOutro >= (i.valorTotal || 0) ? "a outra pessoa paga tudo" : `${moeda(i.valorOutro)} para a outra pessoa`}`);
+			else if (i.divisao === "PERCENTUAL" && i.percentualOutro !== null) partes.push(`${i.percentualOutro}% para a outra pessoa`);
+			return `• ${partes.join(" · ")}`;
+		});
+		const quem = r.quemPagou === "EU" ? "\nQuem pagou: você." : r.quemPagou === "OUTRO" ? `\nQuem pagou: ${r.pessoaNome?.split(" ")[0] || "a outra pessoa"}.` : "";
+		const prazo = r.formaPagamento === "PIX" && r.prazoPix ? `\nPrazo para pagar: ${dataBR(r.prazoPix)}.` : "";
+		return `Entendi:\n${linhas.join("\n")}${quem}${prazo}`;
+	};
+
 	const enviar = async () => {
 		const texto = input.trim();
 		if (!texto || pensando || salvando) return;
@@ -1149,9 +1437,20 @@ Regras:
 		if (pergunta === "itens" || rascunho.itens.length === 0) {
 			const itens = itensLocais(texto);
 			if (itens.length > 0) {
-				avancar(instrucoesGerais(texto, { ...rascunho, modo: "DIVISAO", itens }));
+				let novo = instrucoesGerais(texto, { ...rascunho, modo: "DIVISAO", itens });
+				// "Lavagem 141,58, a Julia pagou, eu devo tudo": o número da frase é o preço, não o que se deve
+				const qd = quemDeveLocal(texto, novo, true);
+				if (qd) novo = qd.rascunho;
+				avancar(novo, resumoEntendido(novo));
 				return;
 			}
+		}
+
+		// 0) Quem deve para quem: "eu devo a ela o valor total", "é tudo meu", "ela me deve 50"...
+		const quemDeve = quemDeveLocal(texto, rascunho);
+		if (quemDeve) {
+			avancar(quemDeve.rascunho, quemDeve.aviso);
+			return;
 		}
 
 		// 1) Ajuste geral em qualquer momento (ex.: "em 6x", "vencimento dia 29/11/2026")
@@ -1350,7 +1649,7 @@ Regras:
 					};
 				}
 				// A outra pessoa me deve: aparece em "Quem te deve"
-				const jaNoExtrato = r.modo === "ACORDO" ? true : r.jaNoExtrato !== false;
+				const jaNoExtrato = r.modo === "ACORDO" || Boolean(r.extratoTxId) ? true : r.jaNoExtrato !== false;
 				return {
 					...base,
 					descricao: `${l.descricao} (Parte ${r.pessoaNome})`,
@@ -1358,7 +1657,14 @@ Regras:
 					terceiro: true,
 					terceiro_pago: l.pago || quitadoPorCompensacao,
 					contato_id: contatoId,
-					observacao: JSON.stringify({ ...meta, pago_por: "VOCE", ja_no_extrato: jaNoExtrato, opcional: l.opcional }),
+					observacao: JSON.stringify({
+						...meta,
+						pago_por: "VOCE",
+						ja_no_extrato: jaNoExtrato,
+						opcional: l.opcional,
+						...(r.formaPagamento === "PIX" ? { forma_pagamento: "PIX" } : {}),
+						...(r.extratoTxId ? { extrato_tx_id: r.extratoTxId } : {}),
+					}),
 				};
 			});
 
@@ -1415,12 +1721,113 @@ Regras:
 									<Calendar size={14} className="text-purple-600 dark:text-purple-400" /> Parcelamento e Vencimento
 								</span>
 								<span className="text-[11px] font-black text-purple-700 dark:text-purple-300 bg-purple-100 dark:bg-purple-900/60 px-2 py-0.5 rounded-full">
+									{r.formaPagamento === "PIX" ? "Pix / débito · " : ""}
 									{r.itens.length > 0 && (r.itens[0].parcelas || 1) > 1 ? `${r.itens[0].parcelas}x` : "À vista (1x)"}
 									{r.diaVencimento ? ` · Vence dia ${r.diaVencimento}` : (r.dataPrimeiroVencimento ? ` · Vence ${dataBR(r.dataPrimeiroVencimento)}` : "")}
 									{r.faturaFechada ? " · Próximo mês" : ""}
 								</span>
 							</div>
 
+							{/* Como foi pago: cartão (fatura) ou à vista no Pix/débito */}
+							{(
+								<div>
+									<span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1.5">
+										{r.quemPagou === "OUTRO" ? `Como ${primeiroNome} pagou?` : "Como foi pago?"}
+									</span>
+									<div className="flex flex-wrap gap-1.5">
+										{([
+											["CARTAO", "Cartão de crédito"],
+											["PIX", "Pix ou débito (à vista)"],
+										] as const).map(([forma, rotulo]) => {
+											const ativo = (r.formaPagamento || "CARTAO") === forma;
+											return (
+												<button
+													key={forma}
+													type="button"
+													onClick={() =>
+														setRascunho((prev) => {
+															if (forma === "CARTAO") return { ...prev, formaPagamento: "CARTAO", extratoTxId: null };
+															// À vista: uma parcela, vence na data da compra
+															return { ...aplicarEmTodos(prev, "parcelas", 1, false), formaPagamento: "PIX", diaVencimento: null, dataPrimeiroVencimento: null, faturaFechada: false };
+														})
+													}
+													className={`px-2.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+														ativo
+															? "bg-purple-600 text-white shadow-sm ring-2 ring-purple-400"
+															: "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-purple-300"
+													}`}>
+													{rotulo}
+												</button>
+											);
+										})}
+									</div>
+								</div>
+							)}
+
+							{r.formaPagamento === "PIX" ? (
+								<div className="space-y-2">
+									<div className="space-y-1.5">
+										<span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+											{r.quemPagou === "OUTRO" ? `Até quando você paga ${primeiroNome}?` : `Até quando ${primeiroNome} te paga?`}
+										</span>
+										<div className="flex flex-wrap items-center gap-1.5">
+											{(() => {
+												const compra = r.itens[0]?.dataCompra || hojeISO();
+												const somarDias = (n: number) => {
+													const d = new Date(`${compra}T12:00:00`);
+													d.setDate(d.getDate() + n);
+													return isoDe(d);
+												};
+												const atual = r.prazoPix || compra;
+												return (
+													<>
+														{[
+															["No dia da compra", compra],
+															["Em 7 dias", somarDias(7)],
+															["Em 15 dias", somarDias(15)],
+															["Em 30 dias", somarDias(30)],
+														].map(([rot, iso]) => (
+															<button
+																key={rot}
+																type="button"
+																onClick={() => setRascunho((prev) => ({ ...prev, prazoPix: iso === compra ? null : iso }))}
+																className={`px-2.5 py-1.5 rounded-lg text-xs font-black cursor-pointer transition-all ${
+																	atual === iso
+																		? "bg-purple-600 text-white ring-2 ring-purple-400"
+																		: "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-purple-300"
+																}`}>
+																{rot}
+															</button>
+														))}
+														<input
+															type="date"
+															min={compra}
+															value={atual}
+															onChange={(e) => setRascunho((prev) => ({ ...prev, prazoPix: e.target.value && e.target.value !== compra ? e.target.value : null }))}
+															className="px-2 py-1 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700"
+														/>
+													</>
+												);
+											})()}
+										</div>
+										<p className="text-[11px] font-semibold text-purple-800 dark:text-purple-300">
+											Pago à vista, sem fatura nem parcelas.{" "}
+											{r.quemPagou === "OUTRO" ? `O que você deve a ${primeiroNome} vence em ` : `A parte de ${primeiroNome} vence em `}
+											{dataBR(r.prazoPix || r.itens[0]?.dataCompra || hojeISO())}.
+										</p>
+									</div>
+									{r.itens[0]?.dataCompra && r.quemPagou !== "OUTRO" && (
+										<SeletorLancamentoExtrato
+											origem="conta"
+											data={r.itens[0].dataCompra}
+											valor={r.itens.reduce((s, it) => s + (Number(it.valorTotal) || 0), 0)}
+											value={r.extratoTxId || null}
+											onChange={(id) => setRascunho((prev) => ({ ...prev, extratoTxId: id, ...(id ? { jaNoExtrato: true } : {}) }))}
+										/>
+									)}
+								</div>
+							) : (
+							<>
 							{/* Seletor de Parcelas */}
 							<div>
 								<span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1.5">
@@ -1540,6 +1947,8 @@ Regras:
 									</div>
 								);
 							})()}
+							</>
+							)}
 						</div>
 
 						{/* LISTA DE ITENS */}
@@ -1636,7 +2045,9 @@ Regras:
 					))}
 					{r.modo === "DIVISAO" && r.quemPagou === "EU" && (
 						<p className="text-[11px] text-slate-500 dark:text-slate-400">
-							{r.jaNoExtrato !== false
+							{r.extratoTxId
+								? "Ligado ao lançamento do extrato escolhido: a compra não é somada de novo nos seus gastos."
+								: r.jaNoExtrato !== false
 								? "A compra já está no seu extrato/fatura: seus gastos não serão somados de novo."
 								: "A parte de " + primeiroNome + " entra nos seus gastos até ser paga."}
 						</p>

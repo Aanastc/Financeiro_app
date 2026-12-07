@@ -36,6 +36,8 @@ interface Props<T> {
 	cabecalho?: ReactNode;
 	/** Comparador opcional para ordenar os itens dentro de cada data */
 	ordenarItens?: (a: T, b: T) => number;
+	/** Mostra todos os meses abertos (ex.: durante uma busca) */
+	abrirTodos?: boolean;
 }
 
 /**
@@ -43,7 +45,7 @@ interface Props<T> {
  * 6 linhas (uma por mês) em vez de 180. Cada linha abre os itens daquele mês.
  * Um grupo com um item só é mostrado direto, sem cabeçalho.
  */
-export default function ListaPorData<T>({ itens, dataDe, resumo, renderItem, acao, ordem = "asc", limite, compacto, cabecalho, ordenarItens }: Props<T>) {
+export default function ListaPorData<T>({ itens, dataDe, resumo, renderItem, acao, ordem = "asc", limite, compacto, cabecalho, ordenarItens, abrirTodos }: Props<T>) {
 	const [abertos, setAbertos] = useState<Set<string>>(new Set());
 	const [verTudo, setVerTudo] = useState(false);
 
@@ -77,7 +79,7 @@ export default function ListaPorData<T>({ itens, dataDe, resumo, renderItem, aca
 			{visiveis.map((g) => {
 				if (g.itens.length === 1) return <div key={g.data}>{renderItem(g.itens[0], false)}</div>;
 				const r = resumo(g.itens);
-				const aberto = abertos.has(g.data);
+				const aberto = Boolean(abrirTodos) || abertos.has(g.data);
 				return (
 					<div key={g.data} className={compacto ? "rounded-xl border border-slate-200/70 dark:border-slate-700/60" : "py-2"}>
 						<div className={`flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${compacto ? "p-2" : "py-2.5"}`}>

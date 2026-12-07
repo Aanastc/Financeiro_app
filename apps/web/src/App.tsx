@@ -28,6 +28,7 @@ const Contas = lazy(() => import("./pages/comum/Contas"));
 const ImportadorWeb = lazy(() => import("./pages/comum/Importador"));
 const Devedores = lazy(() => import("./pages/pf/Devedores"));
 const Faturas = lazy(() => import("./pages/pf/Faturas"));
+const Assinaturas = lazy(() => import("./pages/pf/Assinaturas"));
 const ConsultorInteligente = lazy(() => import("./pages/pf/ConsultorInteligente"));
 
 /**
@@ -90,6 +91,7 @@ export default function App() {
 					<Route path="/faturas/:cartao_id" element={<Faturas />} />
 					<Route path="/devedores" element={<Devedores />} />
 					<Route path="/dividas" element={<DividasWeb />} />
+					<Route path="/assinaturas" element={<Assinaturas />} />
 					<Route path="/metas" element={<MetasWeb />} />
 					<Route path="/investimentos" element={<InvestimentosWeb />} />
 					<Route path="/empresa" element={<EmpresaPage />} />

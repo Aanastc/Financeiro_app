@@ -1,4 +1,5 @@
 import { gravarMovimentacoes, inserirMovimentacoes, moedasDasContas } from "../../../../packages/services/finance.service";
+import { despesasCompartilhadasService, type Grupo } from "../../../../packages/services/despesas-compartilhadas.service";
 import { moedaService, ehReal, MOEDAS, formatarMoeda } from "../../../../packages/services/moeda.service";
 import { registrarRetirada, classificarComoRetirada } from "../../../../packages/services/empresa.service";
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
@@ -76,6 +77,26 @@ export interface TransacaoPreview {
 	valor_destino?: number;
 	/** Débito de parcela de empréstimo: dívida que ele paga (baixa a próxima parcela em aberto) */
 	divida_id?: string;
+	/** Esta compra já foi lançada na divisão (grupo ou amigo): id do lançamento existente */
+	divisao_tx_id?: string;
+	/** "Para terceiro" num grupo: a compra é dividida igualmente entre os membros */
+	grupo_id?: string;
+}
+
+/** Lançamento de divisão que você pagou e que uma linha do extrato/fatura pode ser. */
+export interface LancamentoDivisao {
+	id: string;
+	data: string;
+	descricao: string;
+	/** Parte dos outros (o que está lançado) */
+	valor: number;
+	/** Valor da compra inteira */
+	valorTotal: number;
+	grupo: string | null;
+	/** Lançado com "já está na minha fatura": não soma em gastos, fatura nem saldo */
+	jaNoExtrato: boolean;
+	cartao_id: string | null;
+	conta_id: string | null;
 }
 
 const CODIGOS_MOEDA = new Set(MOEDAS.map((m) => m.codigo));
@@ -136,6 +157,10 @@ interface ImportarContextProps {
 	metas: any[];
 	contas: any[];
 	dividasAtivas: any[];
+	/** Lançamentos de divisão que você pagou e que ainda não foram ligados a uma compra do extrato */
+	lancamentosDivisao: LancamentoDivisao[];
+	/** Seus grupos de divisão (os que você criou e os de que participa) */
+	grupos: Grupo[];
 	globalConta: string;
 	/** Saldo que o próprio extrato mostra no fim (coluna "Saldo" do CSV / OFX) */
 	saldoExtrato: SaldoDoExtrato | null;
@@ -638,6 +663,8 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 	const [metas, setMetas] = useState<any[]>([]);
 	const [contas, setContas] = useState<any[]>([]);
 	const [dividasAtivas, setDividasAtivas] = useState<any[]>([]);
+	const [lancamentosDivisao, setLancamentosDivisao] = useState<LancamentoDivisao[]>([]);
+	const [grupos, setGrupos] = useState<Grupo[]>([]);
 	
 	const [globalConta, setGlobalConta] = useState("");
 	const [saldoExtrato, setSaldoExtrato] = useState<SaldoDoExtrato | null>(null);
@@ -763,8 +790,40 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				supabase.from('metas').select('*').eq('usuario_id', user.id),
 				supabase.from('contas_bancarias').select('*').eq('usuario_id', user.id),
 				supabase.from('dividas').select('*, parcelas_divida(*)').eq('usuario_id', user.id).in('status', ['ativa', 'inadimplente']),
-				financeService.getCategorias(user.id).catch(() => [])
+				financeService.getCategorias(user.id).catch(() => []),
 			]);
+			despesasCompartilhadasService.getGrupos(user.id).then(setGrupos).catch(() => setGrupos([]));
+			// Divisões que você pagou (grupo ou 1 a 1): uma compra do PDF pode ser uma delas
+			const { data: dataDivisao } = await supabase
+				.from("transacoes")
+				.select("id, data, valor, descricao, observacao, cartao_id, conta_id, considerar_soma")
+				.eq("usuario_id", user.id)
+				.eq("terceiro", true)
+				.ilike("observacao", "%is_split%")
+				.order("data", { ascending: false })
+				.limit(500);
+			setLancamentosDivisao(
+				(dataDivisao || []).flatMap((t: any) => {
+					let meta: any = {};
+					try {
+						meta = JSON.parse(t.observacao || "{}");
+					} catch {
+						return [];
+					}
+					if (!meta.is_split || meta.vinculado_tx_id || meta.extrato_tx_id) return [];
+					return [{
+						id: t.id,
+						data: String(t.data).slice(0, 10),
+						descricao: meta.descricao_original || t.descricao,
+						valor: Number(t.valor) || 0,
+						valorTotal: Number(meta.valor_total) || Number(t.valor) || 0,
+						grupo: meta.grupo_nome || (meta.contato_nome ? `com ${meta.contato_nome}` : null),
+						jaNoExtrato: Boolean(meta.ja_no_extrato) || t.considerar_soma === false || (!t.cartao_id && !t.conta_id),
+						cartao_id: t.cartao_id || null,
+						conta_id: t.conta_id || null,
+					}];
+				}),
+			);
 
 			const nomesDoBanco = (dataCategorias || []).map((c: any) => c.nome);
 			const todasCategorias = Array.from(new Set([...CATEGORIAS_PADRAO, ...nomesDoBanco])).filter(Boolean);
@@ -1698,9 +1757,115 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				const finalTipo = isLimite ? "AJUSTE" : (item.tipo || "DESPESA");
 				const finalCat = isLimite ? "Financiamento / Ajuste de Limite" : item.categoria;
 
+				// Compra que já está na divisão: se a parte dos outros já foi lançada como gasto
+				// (cartão/conta), aqui entra só a sua parte, para a compra não contar duas vezes
+				const divisao = item.divisao_tx_id ? lancamentosDivisao.find((l) => l.id === item.divisao_tx_id) : undefined;
+				const valorGasto = divisao && !divisao.jaNoExtrato
+					? Math.max(0, Math.round((item.valor - divisao.valor) * 100) / 100)
+					: item.valor;
+				const ligarDivisao = async (txId: string | null) => {
+					if (!divisao) return;
+					const { data: atual } = await supabase.from("transacoes").select("observacao").eq("id", divisao.id).maybeSingle();
+					let meta: any = {};
+					try {
+						meta = JSON.parse(atual?.observacao || "{}");
+					} catch {
+						return;
+					}
+					await supabase
+						.from("transacoes")
+						.update({ observacao: JSON.stringify({ ...meta, vinculado_tx_id: txId, vinculado_em: new Date().toISOString(), vinculado_valor_extrato: item.valor }) })
+						.eq("id", divisao.id);
+				};
+				if (divisao && valorGasto <= 0.009) {
+					// Toda a compra já está na divisão (você não consumiu nada): só registra o vínculo
+					await ligarDivisao(null);
+					importados++;
+					continue;
+				}
+
+				// Compra dividida num grupo: sua parte vira seu gasto; a dos outros fica a receber
+				// no grupo. As duas saem do mesmo cartão/conta, então a fatura/saldo fecham no valor cheio.
+				const grupoDaLinha = item.terceiro && item.grupo_id ? grupos.find((g) => g.id === item.grupo_id) : undefined;
+				if (grupoDaLinha && !isLimite) {
+					const membros = grupoDaLinha.membros || [];
+					const eu = membros.find((m) => m.is_user);
+					const n = Math.max(1, membros.length);
+					const base = Math.floor((item.valor / n) * 100) / 100;
+					const resto = Math.round((item.valor - base * n) * 100) / 100;
+					// O centavo que sobra fica com quem pagou (você)
+					const parteDe = (m: any) => Math.round((base + (m.is_user ? resto : 0)) * 100) / 100;
+					const minhaParte = eu ? parteDe(eu) : 0;
+					const parteOutros = Math.round((item.valor - minhaParte) * 100) / 100;
+					const comum = {
+						data: item.data,
+						categoria: finalCat,
+						classificacao: item.classificacao,
+						tipo: finalTipo,
+						metodo_pagamento: isFaturaTrans ? "Crédito" : (item.metodo_pagamento || "Débito"),
+						cartao_id: item.cartao_id || (isFaturaTrans ? (globalCartao || cartoes[0]?.id) : null),
+						conta_id: isFaturaTrans ? null : (item.conta_id || globalConta || null),
+						parcelas: "1",
+						parcela_atual: 1,
+						total_parcelas: 1,
+						valor_ja_dividido: true,
+						considerar_soma: true,
+						documento_importado_id: documentoImportadoId || null,
+						moeda: item.moeda,
+						cotacao: item.cotacao,
+						moeda_mov: item.moeda_mov,
+					};
+					if (minhaParte > 0) {
+						await financeService.addGasto(user.id, { ...comum, descricao: item.descricao, valor: minhaParte, terceiro: false, contato_id: null });
+					}
+					if (parteOutros > 0) {
+						const txOutros: any = await financeService.addGasto(user.id, {
+							...comum,
+							descricao: `${item.descricao} [${grupoDaLinha.nome}]`,
+							valor: parteOutros,
+							terceiro: true,
+							contato_id: null,
+							terceiro_pago: false,
+						});
+						if (txOutros?.id) {
+							const nome = (m: any) => String(m.nome || "").replace(/\s*\(Você\)$/, "");
+							await supabase
+								.from("transacoes")
+								.update({
+									observacao: JSON.stringify({
+										is_split: true,
+										split_tipo: "grupo",
+										origem: "importador",
+										grupo_id: grupoDaLinha.id,
+										grupo_nome: grupoDaLinha.nome,
+										autor_membro_id: eu?.id || null,
+										descricao_original: item.descricao,
+										valor_total: item.valor,
+										pago_por_id: eu?.id || null,
+										pago_por_nome: eu ? nome(eu) : "Você",
+										voce_pagou: true,
+										metodo_divisao: "IGUAL",
+										participantes: membros.map((m) => ({
+											id: m.id,
+											nome: nome(m),
+											valor_devido: parteDe(m),
+											contato_id: m.contato_id || null,
+											is_user: Boolean(m.is_user),
+										})),
+										ja_no_extrato: false,
+										criado_em: new Date().toISOString(),
+									}),
+								})
+								.eq("id", txOutros.id);
+						}
+					}
+					importados++;
+					continue;
+				}
+
 				const txGasto = await financeService.addGasto(user.id, {
 					descricao: item.descricao,
-					valor: item.valor,
+					valor: valorGasto,
 					data: item.data,
 					categoria: finalCat,
 					classificacao: isLimite ? "Ajuste" : item.classificacao,
@@ -1723,6 +1888,7 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 					cotacao: item.cotacao,
 					moeda_mov: item.moeda_mov,
 				});
+				if (divisao) await ligarDivisao((txGasto as any)?.id || null).catch((e: any) => console.warn("Não consegui ligar a compra à divisão:", e));
 				// Parcela de empréstimo paga pelo extrato: dá baixa na dívida (data e valor reais)
 				if (item.divida_id && !isFaturaTrans && (txGasto as any)?.id) {
 					await financeService
@@ -2091,6 +2257,8 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				metas,
 				contas,
 				dividasAtivas,
+				lancamentosDivisao,
+				grupos,
 				globalConta,
 				saldoExtrato,
 				ajustarSaldoAoSalvar,

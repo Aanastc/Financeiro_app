@@ -73,6 +73,9 @@ export default function Devedores() {
 
 	// VISÃO DETALHADA DE UM GRUPO SELECIONADO
 	const [grupoSelecionado, setGrupoSelecionado] = useState<Grupo | null>(null);
+	// Busca dentro das despesas do grupo aberto
+	const [buscaDespesaGrupo, setBuscaDespesaGrupo] = useState("");
+	useEffect(() => setBuscaDespesaGrupo(""), [grupoSelecionado?.id]);
 	// Link direto para um grupo (ex.: botão "Abrir" no card da Home): /devedores?grupo=<id>
 	const [searchParams, setSearchParams] = useSearchParams();
 	const grupoDaUrl = searchParams.get("grupo");
@@ -1315,6 +1318,29 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 							};
 						};
 						const compras = new Set(despesasDoGrupoSelecionado.map((d) => info(d).titulo)).size;
+						// Busca: descrição, quem pagou, valor ("42,90" ou "42.9") ou data ("05/12")
+						const semAcentoBusca = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+						const termos = semAcentoBusca(buscaDespesaGrupo.trim()).split(/\s+/).filter(Boolean);
+						const despesasFiltradas = termos.length
+							? despesasDoGrupoSelecionado.filter((d) => {
+									const i = info(d);
+									const dataCompra = String(i.meta.data_compra || d.data || "").slice(0, 10);
+									const [a, m, dia] = dataCompra.split("-");
+									const valores = [i.total, Number(d.valor) || 0, i.minhaParte || 0].map((v) => v.toFixed(2));
+									const texto = semAcentoBusca(
+										[
+											i.titulo,
+											d.descricao,
+											i.quemPagou,
+											i.autor || "",
+											dia && m ? `${dia}/${m}/${a}` : "",
+											...valores,
+											...valores.map((v) => v.replace(".", ",")),
+										].join(" "),
+									);
+									return termos.every((t) => texto.includes(t));
+								})
+							: despesasDoGrupoSelecionado;
 						const meses = new Set(despesasDoGrupoSelecionado.map((d) => String(d.data || "").slice(0, 7))).size;
 
 						// Em aberto depois de pagamentos; e se o abatimento automático já cobriu tudo
@@ -1351,12 +1377,34 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 
 						return (
 							<div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-100 dark:border-slate-800 shadow-sm space-y-4">
-								<div>
-									<h3 className="font-black text-base text-slate-800 dark:text-slate-100">Despesas do grupo</h3>
+								<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+									<div>
+										<h3 className="font-black text-base text-slate-800 dark:text-slate-100">Despesas do grupo</h3>
+										{despesasDoGrupoSelecionado.length > 0 && (
+											<p className="text-xs text-slate-500 dark:text-slate-400">
+												{compras} {compras === 1 ? "compra" : "compras"} · {meses} {meses === 1 ? "mês" : "meses"}
+												{termos.length > 0 && ` · ${despesasFiltradas.length} encontrada${despesasFiltradas.length === 1 ? "" : "s"}`}
+											</p>
+										)}
+									</div>
 									{despesasDoGrupoSelecionado.length > 0 && (
-										<p className="text-xs text-slate-500 dark:text-slate-400">
-											{compras} {compras === 1 ? "compra" : "compras"} · {meses} {meses === 1 ? "mês" : "meses"}
-										</p>
+										<div className="relative w-full sm:w-72">
+											<Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+											<input
+												value={buscaDespesaGrupo}
+												onChange={(e) => setBuscaDespesaGrupo(e.target.value)}
+												placeholder="Buscar despesa, valor ou data"
+												className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-purple-500"
+											/>
+											{buscaDespesaGrupo && (
+												<button
+													onClick={() => setBuscaDespesaGrupo("")}
+													title="Limpar busca"
+													className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer">
+													<X size={14} />
+												</button>
+											)}
+										</div>
 									)}
 								</div>
 
@@ -1364,9 +1412,14 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 									<div className="p-8 text-center text-slate-500 dark:text-slate-400 text-xs font-medium bg-slate-50 dark:bg-slate-800/40 rounded-2xl">
 										Nenhuma despesa neste grupo ainda. Use "Adicionar despesa" ou "Lançar com IA".
 									</div>
+								) : despesasFiltradas.length === 0 ? (
+									<div className="p-8 text-center text-slate-500 dark:text-slate-400 text-xs font-medium bg-slate-50 dark:bg-slate-800/40 rounded-2xl">
+										Nenhuma despesa com "{buscaDespesaGrupo.trim()}".
+									</div>
 								) : (
 									<ListaPorData
-										itens={despesasDoGrupoSelecionado}
+										itens={despesasFiltradas}
+										abrirTodos={termos.length > 0}
 										dataDe={(d: any) => String(d.data || "").slice(0, 7)}
 										ordem="asc"
 										ordenarItens={(a: any, b: any) => {
@@ -1912,7 +1965,7 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 				/>
 			)}
 
-			<EditarLancamentoModal transacaoId={editandoId} onClose={() => setEditandoId(null)} onSalvo={loadAllData} />
+			<EditarLancamentoModal transacaoId={editandoId} onClose={() => setEditandoId(null)} onSalvo={loadAllData} grupos={grupos} />
 
 			<EditarLoteModal itens={loteEdicao?.itens || null} titulo={loteEdicao?.titulo} onClose={() => setLoteEdicao(null)} onSalvo={loadAllData} />
 
