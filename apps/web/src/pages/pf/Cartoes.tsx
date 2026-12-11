@@ -1,8 +1,10 @@
 import { useState, useEffect } from "react";
 import { authService } from "../../../../../packages/services/auth.service";
 import { financeService } from "../../../../../packages/services/finance.service";
-import { getFaturaMesReferencia, getVencimentoDiaDoMes } from "../../../../../packages/utils/cartao.utils";
-import { diaNoMes } from "../../../../../packages/utils/datas";
+import { getFaturaCycle, getFaturaMesReferencia, getVencimentoDiaDoMes } from "../../../../../packages/utils/cartao.utils";
+import { semParcelasPrevistasRepetidas } from "../../../../../packages/utils/parcelas";
+import { diaNoMes, hojeISO } from "../../../../../packages/utils/datas";
+import { idsDaEmpresa } from "../../../../../packages/services/empresa.service";
 import { motion } from "framer-motion";
 import { CreditCard as CreditCardIcon, Plus, Eye, ChevronRight, ShoppingBag, Edit3, AlertTriangle, Sparkles, Clock, Wifi } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -11,7 +13,6 @@ import AddCartaoModal from "../../components/AddCartaoModal";
 import EditCartaoModal from "../../components/EditCartaoModal";
 import { AddGastoWeb } from "../../components/AddGastoWeb";
 import { cartaoDaDivida } from "../../../../../packages/utils/dividas";
-import { hojeISO } from "../../../../../packages/utils/datas";
 
 const getCardBranding = (name: string) => {
 	const lower = name.toLowerCase();
@@ -162,23 +163,27 @@ export default function Cartoes() {
 			const user = await authService.getCurrentUser();
 			if (!user) return;
 			
-			// getPagamentosFaturas também sincroniza pagamentos de cartão (efeito colateral necessário)
-			const [cardsData, faturasData, gastosCredito, , dividasData] = await Promise.all([
+			// Sincroniza faturas primeiro (para garantir datas e pagamentos atualizados antes de ler lançamentos)
+			const faturasData = await financeService.getAllFaturas(user.id).catch(() => []);
+			const [cardsData, lancamentosRaw, dividasData, idsPJ] = await Promise.all([
 				financeService.getCartoes(user.id),
-				financeService.getAllFaturas(user.id).catch(() => []),
-				financeService.getAllGastosCredito(user.id),
-				financeService.getPagamentosFaturas(user.id),
-				financeService.getDividas(user.id).catch(() => [])
+				financeService.getLancamentosCartao(user.id).catch(() => []),
+				financeService.getDividas(user.id).catch(() => []),
+				idsDaEmpresa(user.id).catch(() => ({ contas: new Set<string>(), cartoes: new Set<string>() })),
 			]);
 
-			const enrichedCards = (cardsData || []).map((c: any) => {
+			const gastosCredito = semParcelasPrevistasRepetidas(lancamentosRaw || []);
+			const cartoesPessoais = (cardsData || []).filter((c: any) => !idsPJ.cartoes.has(c.id));
+			const valorAssinado = (g: any) => (g.tipo === "ESTORNO" ? -1 : 1) * Math.abs(Number(g.valor) || 0);
+			const dataCurta = (iso: string) => new Date(`${String(iso).slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
 
-				const cardGastos = gastosCredito?.filter((g: any) => g.cartao_id === c.id) || [];
+			const enrichedCards = cartoesPessoais.map((c: any) => {
+				const cardGastos = gastosCredito.filter((g: any) => g.cartao_id === c.id);
 				const cardFaturas = (faturasData || []).filter((f: any) => f.cartao_id === c.id);
 
 				// 1. Procura EXCLUSIVAMENTE renegociação de cartão (NUNCA empréstimo consignado ou pessoal!)
 				const matchingDivida = (dividasData || []).find(
-					(d: any) => d.status !== "quitada" && cartaoDaDivida(d, cardsData || [], faturasData || []) === c.id,
+					(d: any) => d.status !== "quitada" && cartaoDaDivida(d, cartoesPessoais, faturasData || []) === c.id,
 				);
 
 				const todayStr = hojeISO();
@@ -186,11 +191,12 @@ export default function Cartoes() {
 				const vencimentoDia = Number(c.vencimento_dia || 1);
 				const currentMesRef = getFaturaMesReferencia(todayStr, fechamentoDia, vencimentoDia, c);
 
-				// Fatura atual: a do ciclo de hoje. Só se ela não existir, a aberta mais próxima
-				// (as faturas futuras de parcelas também estão "aberta" e vêm primeiro na lista).
-				// No mesmo mês pode haver faturas ZERADAS pela sincronização (repetidas de um bug
-				// antigo ou do ciclo anterior a uma troca de vencimento): elas mostravam R$ 0,00.
-				// Por isso vale primeiro a do vencimento exato do ciclo, depois uma não zerada.
+				// Datas reais do ciclo atual (suporta fechamento fixo ou N dias antes do vencimento, ex.: Nubank)
+				const cicloAtual = getFaturaCycle(currentMesRef, fechamentoDia, vencimentoDia, c);
+				const fechDate = new Date(`${cicloAtual.dataFim}T12:00:00`);
+				fechDate.setDate(fechDate.getDate() + 1);
+				const fechamentoAtualISO = `${fechDate.getFullYear()}-${String(fechDate.getMonth() + 1).padStart(2, "0")}-${String(fechDate.getDate()).padStart(2, "0")}`;
+
 				const vencDe = (f: any) => String(f.data_vencimento || "").substring(0, 7);
 				const vencimentoAtual = diaNoMes(currentMesRef, getVencimentoDiaDoMes(currentMesRef, fechamentoDia, vencimentoDia, c));
 				const zerada = (f: any) => f.status === "paga" && Number(f.valor_total || 0) <= 0.004;
@@ -203,55 +209,57 @@ export default function Cartoes() {
 						.filter((f: any) => f.status === "aberta" && vencDe(f) >= currentMesRef)
 						.sort((a: any, b: any) => vencDe(a).localeCompare(vencDe(b)))[0];
 
-				// Compras da fatura do mês atual
+				// Compras − estornos da fatura do ciclo atual (mesma fórmula exata de Faturas.tsx)
 				const comprasMesAtual = cardGastos.filter((g: any) => {
 					if (!g.data) return false;
-					const gMesRef = getFaturaMesReferencia(g.data, fechamentoDia, vencimentoDia, c);
-					return gMesRef === currentMesRef;
+					return getFaturaMesReferencia(g.data, fechamentoDia, vencimentoDia, c) === currentMesRef;
 				});
-				const valorComprasMesAtual = comprasMesAtual.reduce((sum: number, g: any) => sum + Number(g.valor || 0), 0);
+				const valorComprasMesAtual = Math.max(
+					0,
+					Math.round(comprasMesAtual.reduce((sum: number, g: any) => sum + valorAssinado(g), 0) * 100) / 100,
+				);
 
-				// Compras totais comprometendo o limite (ciclo atual + futuras)
-				const comprasComprometidas = cardGastos.filter((g: any) => {
+				// Compras futuras (próximos ciclos) que já comprometem o limite
+				const comprasFuturasLista = cardGastos.filter((g: any) => {
 					if (!g.data) return false;
-					const gMesRef = getFaturaMesReferencia(g.data, fechamentoDia, vencimentoDia, c);
-					return gMesRef >= currentMesRef;
+					return getFaturaMesReferencia(g.data, fechamentoDia, vencimentoDia, c) > currentMesRef;
 				});
-				const totalComprasComprometidas = comprasComprometidas.reduce((sum: number, g: any) => sum + Number(g.valor || 0), 0);
+				const valorComprasFuturas = Math.max(
+					0,
+					Math.round(comprasFuturasLista.reduce((sum: number, g: any) => sum + valorAssinado(g), 0) * 100) / 100,
+				);
 
-				// Faturas anteriores que porventura ainda estejam pendentes (não pagas)
+				// Faturas anteriores em aberto (exclui pagas, renegociadas e zeradas)
 				const faturasAnterioresPendentes = cardFaturas.filter((f: any) => {
-					const fVenc = f.data_vencimento ? f.data_vencimento.substring(0, 7) : "";
-					return fVenc < currentMesRef && f.status !== "paga";
+					const fVenc = f.data_vencimento ? String(f.data_vencimento).substring(0, 7) : "";
+					if (fVenc >= currentMesRef) return false;
+					if (f.status === "paga" || f.status === "renegociada") return false;
+					const saldoF = Math.max(0, Number(f.valor_total || 0) - Number(f.valor_pago || 0));
+					return saldoF > 0.01;
 				});
-				const saldoFaturasAnteriores = faturasAnterioresPendentes.reduce((sum: number, f: any) => {
-					const total = Number(f.valor_total || 0);
-					const pago = Number(f.valor_pago || 0);
-					return sum + Math.max(0, total - pago);
-				}, 0);
+				const saldoFaturasAnteriores = Math.round(
+					faturasAnterioresPendentes.reduce((sum: number, f: any) => sum + Math.max(0, Number(f.valor_total || 0) - Number(f.valor_pago || 0)), 0) * 100,
+				) / 100;
 
 				const limiteTotal = Number(c.limite || 0);
-				// Fatura atual = TOTAL da fatura (como na página Faturas: o maior entre o registro e a
-				// soma das compras do ciclo). Antes mostrava o saldo (total − pago): qualquer pagamento
-				// atribuído à fatura aberta (ex.: sobra de um pagamento ou pagamento contado duas vezes)
-				// fazia uma fatura de mais de mil aparecer como R$ 65. O pago aparece separado no card.
-				const faturaAtualValor = Math.round(Math.max(Number(faturaAbertaAtual?.valor_total || 0), valorComprasMesAtual) * 100) / 100;
+				// Se há lançamentos no ciclo, usa a soma líquida (compras − estornos); senão usa o registro importado
+				const faturaAtualValor = comprasMesAtual.length > 0
+					? valorComprasMesAtual
+					: Math.round(Number(faturaAbertaAtual?.valor_total || 0) * 100) / 100;
 				const faturaAtualPago = Math.round(Math.min(faturaAtualValor, Number(faturaAbertaAtual?.valor_pago || 0)) * 100) / 100;
 				const faturaAtualSaldo = Math.round(Math.max(0, faturaAtualValor - faturaAtualPago) * 100) / 100;
-				const totalComprometido = Math.round((totalComprasComprometidas + saldoFaturasAnteriores) * 100) / 100;
+				// Limite comprometido = saldo ainda não pago da fatura atual + parcelas futuras + saldo de faturas anteriores em aberto
+				const totalComprometido = Math.round((faturaAtualSaldo + valorComprasFuturas + saldoFaturasAnteriores) * 100) / 100;
 				const disponivel = Math.round((limiteTotal - totalComprometido) * 100) / 100;
-
-				const parcelasFuturas = cardGastos.filter((g: any) => {
-					if (!g.data) return false;
-					const gMesRef = getFaturaMesReferencia(g.data, fechamentoDia, vencimentoDia, c);
-					return gMesRef > currentMesRef;
-				}).length;
+				const parcelasFuturas = comprasFuturasLista.filter((g: any) => g.tipo !== "ESTORNO").length;
+				const fechamentoLabel = dataCurta(fechamentoAtualISO);
+				const vencimentoLabel = dataCurta(vencimentoAtual);
 
 				if (matchingDivida) {
 					const parcelas = matchingDivida.parcelas_divida || [];
 					const pendentes = parcelas.filter((p: any) => p.status === 'pendente');
 					const pagas = parcelas.filter((p: any) => p.status === 'paga');
-					const saldoDevedor = pendentes.length > 0
+					const saldoDevedor = parcelas.length > 0
 						? pendentes.reduce((sum: number, p: any) => sum + Number(p.valor_esperado || 0), 0)
 						: Number(matchingDivida.valor_atual || matchingDivida.valor_original || 0);
 
@@ -262,7 +270,9 @@ export default function Cartoes() {
 						faturaAtualValor,
 						faturaAtualPago,
 						faturaAtualSaldo,
-						totalComprasComprometidas,
+						valorComprasFuturas,
+						fechamentoLabel,
+						vencimentoLabel,
 						saldoFaturasAnteriores,
 						faturasAnterioresIds: faturasAnterioresPendentes.map((f: any) => f.id),
 						totalComprometido,
@@ -286,7 +296,9 @@ export default function Cartoes() {
 					faturaAtualValor,
 					faturaAtualPago,
 					faturaAtualSaldo,
-					totalComprasComprometidas,
+					valorComprasFuturas,
+					fechamentoLabel,
+					vencimentoLabel,
 					saldoFaturasAnteriores,
 					faturasAnterioresIds: faturasAnterioresPendentes.map((f: any) => f.id),
 					totalComprometido,
@@ -332,28 +344,28 @@ export default function Cartoes() {
 			animate="visible"
 		>
 			<motion.div variants={itemVariants} className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-				<div>
-					<h2 className="text-4xl font-black text-slate-800 dark:text-slate-100 tracking-tight flex items-center gap-3">
-						<CreditCardIcon className="text-indigo-600 dark:text-indigo-400" size={40} />
+				<div className="min-w-0">
+					<h2 className="text-2xl sm:text-4xl font-black text-slate-800 dark:text-slate-100 tracking-tight flex items-center gap-3">
+						<CreditCardIcon className="text-indigo-600 dark:text-indigo-400 shrink-0" size={32} />
 						Meus Cartões
 					</h2>
-					<p className="text-slate-500 dark:text-slate-400 font-medium text-lg mt-1">
-						Visão real dos seus limites, faturas abertas e compras comprometidas.
+					<p className="text-slate-500 dark:text-slate-400 font-medium text-sm sm:text-base mt-1">
+						Visão real dos seus limites, faturas abertas e parcelas futuras.
 					</p>
 				</div>
-				<div className="flex items-center gap-3">
+				<div className="flex flex-wrap items-center gap-2.5">
 					<button 
 						onClick={() => navigate("/faturas")}
-						className="flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-5 py-3.5 rounded-2xl font-bold transition-all cursor-pointer"
+						className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-4 py-3 rounded-2xl font-bold text-sm transition-all cursor-pointer whitespace-nowrap"
 					>
-						<Eye size={18} />
-						Ver Todas as Faturas
+						<Eye size={17} />
+						Ver Faturas
 					</button>
 					<button 
 						onClick={() => setIsModalOpen(true)}
-						className="flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3.5 rounded-2xl font-bold transition-all shadow-md shadow-indigo-200 dark:shadow-none w-full sm:w-auto cursor-pointer"
+						className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-3 rounded-2xl font-bold text-sm transition-all shadow-md shadow-indigo-200 dark:shadow-none cursor-pointer whitespace-nowrap"
 					>
-						<Plus size={20} />
+						<Plus size={18} />
 						Novo Cartão
 					</button>
 				</div>
@@ -456,7 +468,7 @@ export default function Cartoes() {
 											<div className="flex items-center gap-1.5">
 												<span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" />
 												<span className="text-[10px] uppercase font-bold tracking-wider text-white/80">
-													Fatura Atual
+													Fatura Atual{cartao.vencimentoLabel ? ` · vence ${cartao.vencimentoLabel}` : ""}
 												</span>
 											</div>
 											<span className="font-black text-xl sm:text-2xl tracking-tight text-white drop-shadow-sm whitespace-nowrap">
@@ -587,10 +599,10 @@ export default function Cartoes() {
 									<div className="grid grid-cols-2 gap-2">
 										<div className="p-2.5 sm:p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800">
 											<span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block uppercase tracking-wider mb-0.5">
-												Fechamento
+												Próx. Fechamento
 											</span>
 											<span className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200">
-												Dia {cartao.fechamento_dia}
+												{cartao.fechamentoLabel || `Dia ${cartao.fechamento_dia}`}
 											</span>
 										</div>
 										<div className="p-2.5 sm:p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/50 dark:border-emerald-900/40">
@@ -598,18 +610,21 @@ export default function Cartoes() {
 												<Sparkles size={11} /> Melhor Compra
 											</span>
 											<span className="text-xs sm:text-sm font-black text-emerald-700 dark:text-emerald-300">
-												Dia {melhorDia}
+												{cartao.fechamentoLabel || `Dia ${melhorDia}`}
 											</span>
 										</div>
 									</div>
 
 									{/* Linha de Parcelas Futuras */}
-									<div className="flex items-center justify-between px-1 text-xs text-slate-500 dark:text-slate-400">
+									<div className="flex items-center justify-between gap-2 px-1 text-xs text-slate-500 dark:text-slate-400">
 										<span className="flex items-center gap-1.5 font-medium">
-											<ShoppingBag size={13} className="text-slate-400 shrink-0" /> Parcelas futuras a faturar:
+											<ShoppingBag size={13} className="text-slate-400 shrink-0" /> Parcelas futuras:
 										</span>
-										<span className="font-bold text-slate-700 dark:text-slate-200">
-											{cartao.parcelasFuturas || 0} compras
+										<span className="font-bold text-slate-700 dark:text-slate-200 tabular-nums">
+											{cartao.parcelasFuturas || 0} {cartao.parcelasFuturas === 1 ? "item" : "itens"}
+											{Number(cartao.valorComprasFuturas || 0) > 0 && (
+												<> · R$ {Number(cartao.valorComprasFuturas).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</>
+											)}
 										</span>
 									</div>
 								</div>

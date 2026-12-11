@@ -2774,8 +2774,6 @@ export const financeService = {
         else faturaPorChave.set(chave, fa);
       }
 
-      if (transacoes.length === 0) return;
-
       const cardsMap = new Map(cards.map((c: any) => [c.id, c]));
       const ehPagamento = (t: any) => t.tipo === "PAGAMENTO_FATURA" || /pagamento\s*recebido|pagamento\s*de\s*fatura|pagamento\s*cart[aã]o/i.test(t.descricao || "");
 
@@ -2823,7 +2821,8 @@ export const financeService = {
           const repetido = considerados.find((q) =>
             Math.abs(Math.abs(Number(q.valor)) - Math.abs(Number(p.valor))) < 0.01 &&
             Math.abs(dia(q) - dia(p)) <= 5 * 86400000 &&
-            Boolean(q.conta_id) !== Boolean(p.conta_id));
+            (Boolean(q.conta_id) !== Boolean(p.conta_id) ||
+              (!q.conta_id && !p.conta_id && String(q.data).slice(0, 10) === String(p.data).slice(0, 10))));
           if (repetido) continue;
           considerados.push(p);
           const aberta = getFaturaMesReferencia(String(p.data).slice(0, 10), card.fechamento_dia, card.vencimento_dia, card);

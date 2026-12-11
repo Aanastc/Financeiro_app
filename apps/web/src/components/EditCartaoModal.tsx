@@ -48,7 +48,7 @@ export default function EditCartaoModal({ isOpen, onClose, onSuccess, cartao }: 
 		if (cartao && isOpen) {
 			setForm({
 				nome: cartao.nome || "",
-				limite: formatCurrency(String((cartao.limite || 0) * 100)), // Converts back to display format
+				limite: formatCurrency(String(Math.round((Number(cartao.limite) || 0) * 100))), // Converts back to display format
 				vencimento_dia: String(cartao.vencimento_dia || 10),
 				fechamento_dia: String(cartao.fechamento_dia || 3),
 				cor_hex: cartao.cor_hex || "#6366f1",

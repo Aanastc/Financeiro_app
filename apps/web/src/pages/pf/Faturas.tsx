@@ -21,7 +21,8 @@ import {
 import { useParams, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import { mesmaInstituicao } from "../../../../../packages/utils/instituicoes";
-import { cartaoDaDivida } from "../../../../../packages/utils/dividas";
+import { cartaoDaDivida, ehRenegociacaoDeCartao } from "../../../../../packages/utils/dividas";
+import { idsDaEmpresa } from "../../../../../packages/services/empresa.service";
 
 const NOMES_MESES = [
 	"Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
@@ -74,30 +75,27 @@ export default function Faturas() {
 			// As faturas primeiro: elas sincronizam (e corrigem datas de parcelas previstas) antes
 			// de os lançamentos serem lidos — em paralelo, a tela mostrava as datas antigas
 			const faturasData = await financeService.getAllFaturas(user.id).catch(() => []);
-			const [cardsData, gastosCredito, dividasData] = await Promise.all([
+			const [cardsData, gastosCredito, dividasData, idsPJ] = await Promise.all([
 				financeService.getCartoes(user.id).catch(() => []),
 				financeService.getLancamentosCartao(user.id).catch(() => []),
-				financeService.getDividas(user.id).catch(() => [])
+				financeService.getDividas(user.id).catch(() => []),
+				idsDaEmpresa(user.id).catch(() => ({ contas: new Set<string>(), cartoes: new Set<string>() })),
 			]);
 
-			setCartoes(cardsData || []);
-			setFaturas(faturasData || []);
-			setTransacoesCredito(semParcelasPrevistasRepetidas(gastosCredito || []));
+			const cartoesPessoais = (cardsData || []).filter((c: any) => !idsPJ.cartoes.has(c.id));
+			const idsPessoais = new Set(cartoesPessoais.map((c: any) => c.id));
+			const gastosPessoais = (gastosCredito || []).filter((g: any) => idsPessoais.has(g.cartao_id));
 
-			// Filtrar renegociações de cartão ativas
-			const renegociacoes = (dividasData || []).filter((d: any) => {
-				const dDesc = (d.descricao || "").toLowerCase();
-				const tipo = (d.tipo || "").toLowerCase();
-				// Ignora consignado e pessoal
-				if (tipo === "consignado" || tipo === "emprestimo" || dDesc.includes("consignado") || dDesc.includes("empréstimo") || dDesc.includes("emprestimo")) {
-					return false;
-				}
-				return tipo === "renegociacao_cartao" || d.cartao_id || d.fatura_origem_id || dDesc.includes("renegocia") || dDesc.includes("acordo");
-			});
+			setCartoes(cartoesPessoais);
+			setFaturas((faturasData || []).filter((f: any) => idsPessoais.has(f.cartao_id)));
+			setTransacoesCredito(semParcelasPrevistasRepetidas(gastosPessoais));
+
+			// Filtrar renegociações de cartão ativas (exclui quitadas, consignado e empréstimos pessoais)
+			const renegociacoes = (dividasData || []).filter((d: any) => d.status !== "quitada" && ehRenegociacaoDeCartao(d));
 			setDividasRenegociacao(renegociacoes);
 
 			// Extrair lista de categorias únicas
-			const cats = Array.from(new Set((gastosCredito || []).map((g: any) => g.categoria || g.categorias?.nome || "Outros").filter(Boolean))) as string[];
+			const cats = Array.from(new Set(gastosPessoais.map((g: any) => g.categoria || g.categorias?.nome || "Outros").filter(Boolean))) as string[];
 			setCategorias(cats.sort());
 
 			if (paramCartaoId) {
@@ -304,12 +302,20 @@ export default function Faturas() {
 				const itens = itensDaFatura.filter((t) => t.cartao_id === card.id);
 				const compras = itens.filter((t) => !ehCredito(t)).reduce((a, t) => a + Math.abs(Number(t.valor) || 0), 0);
 				const creditos = itens.filter(ehCredito).reduce((a, t) => a + Math.abs(Number(t.valor) || 0), 0);
-				const total = Math.round((compras - creditos) * 100) / 100;
-				const registro = faturas.find((fa) => fa.cartao_id === card.id && String(fa.data_vencimento || "").slice(0, 10) === vencimento);
-				const pago = Math.round((Number(registro?.valor_pago) || 0) * 100) / 100;
-				const saldo = Math.max(0, Math.round((total - pago) * 100) / 100);
+				const zerada = (fa: any) => fa.status === "paga" && Number(fa.valor_total || 0) <= 0.004;
+				const doMes = faturas.filter((fa) => fa.cartao_id === card.id && String(fa.data_vencimento || "").slice(0, 7) === ref);
+				const registro =
+					doMes.find((fa) => String(fa.data_vencimento || "").slice(0, 10) === vencimento && !zerada(fa)) ||
+					doMes.find((fa) => !zerada(fa)) ||
+					doMes[0];
+				const total = itens.length > 0
+					? Math.max(0, Math.round((compras - creditos) * 100) / 100)
+					: Math.round(Number(registro?.valor_total || 0) * 100) / 100;
+				const pago = Math.round(Math.min(total, Number(registro?.valor_pago) || 0) * 100) / 100;
+				const renegociada = registro?.status === "renegociada";
+				const saldo = renegociada ? 0 : Math.max(0, Math.round((total - pago) * 100) / 100);
 				let status: StatusFatura;
-				if (registro?.status === "renegociada") status = "renegociada";
+				if (renegociada) status = "renegociada";
 				else if (total <= 0.009) status = "sem_valor";
 				else if (saldo <= 0.01) status = "paga";
 				else if (hoje < fechamento) status = "aberta";
@@ -318,17 +324,45 @@ export default function Faturas() {
 				else status = "atrasada";
 				return { card, dataInicio, dataFim, fechamento, vencimento, itens, compras, creditos, total, pago, saldo, status, registro };
 			})
-			.filter((r) => r.itens.length > 0 || r.pago > 0);
+			.filter((r) => filtroCartaoId !== "TODOS" || r.itens.length > 0 || r.pago > 0 || r.total > 0);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [cartoes, filtroCartaoId, mesEspecifico, mesRefAnoMes, refPorCartao, itensDaFatura, faturas, hoje]);
 
 	// KPIs (sempre da fatura inteira, sem os filtros da lista)
 	const kpiTotalFaturado = mesEspecifico
 		? resumos.reduce((a, r) => a + r.total, 0)
-		: itensDaFatura.reduce((a, t) => a + valorAssinado(t), 0);
-	const kpiTotalPago = resumos.reduce((a, r) => a + r.pago, 0);
-	const kpiSaldoRestante = mesEspecifico ? resumos.reduce((a, r) => a + r.saldo, 0) : Math.max(0, kpiTotalFaturado - kpiTotalPago);
+		: Math.max(0, Math.round(itensDaFatura.reduce((a, t) => a + valorAssinado(t), 0) * 100) / 100);
+	const kpiTotalPago = useMemo(() => {
+		if (mesEspecifico) return resumos.reduce((a, r) => a + r.pago, 0);
+		return faturas
+			.filter((fa) => {
+				if (filtroCartaoId !== "TODOS" && fa.cartao_id !== filtroCartaoId) return false;
+				const card = cartaoPorId.get(fa.cartao_id);
+				if (!card) return false;
+				const ref = String(fa.data_vencimento || "").slice(0, 7);
+				if (!ref) return false;
+				const fecha = fechamentoDoRef(ref, card);
+				if (filtroAno !== "TODOS" && fecha.slice(0, 4) !== filtroAno) return false;
+				if (filtroMes !== "TODOS" && fecha.slice(5, 7) !== filtroMes) return false;
+				return true;
+			})
+			.reduce((a, fa) => a + Math.min(Number(fa.valor_total || 0), Number(fa.valor_pago || 0)), 0);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [mesEspecifico, resumos, faturas, filtroCartaoId, filtroAno, filtroMes, cartaoPorId]);
+	const kpiSaldoRestante = mesEspecifico ? resumos.reduce((a, r) => a + r.saldo, 0) : Math.max(0, Math.round((kpiTotalFaturado - kpiTotalPago) * 100) / 100);
 	const ehFaturaAtual = mesEspecifico && mesRefAnoMes === refFaturaAtual;
+
+	const marcarFaturaPaga = async (r: any) => {
+		if (!r?.registro?.id || !userId) return;
+		if (!window.confirm(`Marcar a fatura de ${r.card.nome} (vence ${dataCurta(r.vencimento)}, falta ${fmt(r.saldo)}) como paga?`)) return;
+		try {
+			await financeService.marcarFaturasComoPagas(userId, [r.registro.id]);
+			toast.success(`Fatura de ${r.card.nome} marcada como paga!`);
+			await loadData();
+		} catch (e: any) {
+			toast.error(e?.message || "Não foi possível marcar a fatura como paga.");
+		}
+	};
 
 	// Lista agrupada por dia
 	const gruposPorDia = useMemo(() => {
@@ -359,11 +393,11 @@ export default function Faturas() {
 							<ChevronLeft size={16} /> Ver Todos os Cartões
 						</button>
 					)}
-					<h1 className="text-3xl sm:text-4xl font-black text-slate-800 dark:text-slate-100 flex items-center gap-3">
-						<FileText className="text-indigo-600 dark:text-indigo-400" size={36} />
+					<h1 className="text-2xl sm:text-4xl font-black text-slate-800 dark:text-slate-100 flex items-center gap-3">
+						<FileText className="text-indigo-600 dark:text-indigo-400 shrink-0" size={32} />
 						Faturas dos Cartões
 					</h1>
-					<p className="text-slate-500 dark:text-slate-400 mt-1 font-medium text-base">
+					<p className="text-slate-500 dark:text-slate-400 mt-1 font-medium text-sm sm:text-base">
 						Visualização mensal detalhada, controle de compras, renegociações e histórico.
 					</p>
 				</div>
@@ -516,7 +550,10 @@ export default function Faturas() {
 											{mesEspecifico ? `Fatura de ${NOMES_MESES[parseInt(filtroMes, 10) - 1]} ${filtroAno}` : "Todas as faturas"}
 										</h2>
 										{mesEspecifico && (
-											<p className="text-xs font-semibold text-slate-400 mt-0.5">Compras do ciclo que fecha em {NOMES_MESES[parseInt(filtroMes, 10) - 1].toLowerCase()}</p>
+											<p className="text-xs font-semibold text-slate-400 mt-0.5">
+												Ciclo que fecha em {NOMES_MESES[parseInt(filtroMes, 10) - 1].toLowerCase()}
+												{resumos.length === 1 && ` · vence em ${dataCurta(resumos[0].vencimento)}`}
+											</p>
 										)}
 									</div>
 									<button onClick={() => navegarMes(1)} disabled={!mesEspecifico} title="Próxima fatura"
@@ -580,21 +617,31 @@ export default function Faturas() {
 													</div>
 													<span className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-black ${info.classe}`}>{info.rotulo}</span>
 												</div>
-												<div className="relative mt-4 flex items-end justify-between gap-3">
+												<div className="relative mt-4 flex flex-wrap items-end justify-between gap-3">
 													<div>
 														<p className="text-2xl font-black text-slate-800 dark:text-slate-100 tabular-nums">{fmt(r.total)}</p>
 														{r.creditos > 0 && (
 															<p className="text-[11px] font-semibold text-slate-400">{fmt(r.compras)} em compras − {fmt(r.creditos)} em estornos</p>
 														)}
 													</div>
-													{r.saldo > 0.01 && r.pago > 0 && (
-														<p className="text-xs font-bold text-rose-500 tabular-nums">falta {fmt(r.saldo)}</p>
-													)}
+													<div className="flex items-center gap-2">
+														{r.saldo > 0.01 && r.pago > 0 && (
+															<p className="text-xs font-bold text-rose-500 tabular-nums">falta {fmt(r.saldo)}</p>
+														)}
+														{r.saldo > 0.01 && r.registro?.id && (r.status === "fechada" || r.status === "atrasada" || r.status === "parcial") && (
+															<button
+																onClick={() => marcarFaturaPaga(r)}
+																className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+															>
+																<CheckCircle2 size={13} /> Marcar paga
+															</button>
+														)}
+													</div>
 												</div>
 												<div className="relative mt-3 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
 													<div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
 												</div>
-												<div className="relative mt-4 grid grid-cols-3 gap-2 text-center">
+												<div className="relative mt-4 grid grid-cols-1 sm:grid-cols-3 gap-2 text-center">
 													{[
 														{ rotulo: "Compras", valor: `${dataCurta(r.dataInicio)} – ${dataCurta(r.dataFim)}` },
 														{ rotulo: hoje < r.fechamento ? "Fecha" : "Fechou", valor: dataCurta(r.fechamento) },
@@ -632,8 +679,9 @@ export default function Faturas() {
 									const parcelas = reneg.parcelas_divida || [];
 									const total = parcelas.length || reneg.parcelas_totais || 1;
 									const pagas = parcelas.filter((p: any) => p.status === "paga").length;
-									const saldoDevedor = parcelas.filter((p: any) => p.status === "pendente").reduce((sum: number, p: any) => sum + Number(p.valor_esperado || 0), 0)
-										|| Number(reneg.valor_atual || reneg.valor_original || 0);
+									const saldoDevedor = parcelas.length > 0
+										? parcelas.filter((p: any) => p.status === "pendente").reduce((sum: number, p: any) => sum + Number(p.valor_esperado || 0), 0)
+										: Number(reneg.valor_atual || reneg.valor_original || 0);
 									const pct = Math.min(100, (pagas / total) * 100);
 									return (
 										<li key={reneg.id} className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 px-6 py-4">
