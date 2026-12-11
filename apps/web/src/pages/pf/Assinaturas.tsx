@@ -1,6 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "react-hot-toast";
-import { ArrowDownLeft, ArrowUpRight, Check, CreditCard, Pencil, Plus, Repeat, Sparkles, Trash2, Users, X } from "lucide-react";
+import {
+	ArrowDownLeft,
+	ArrowUpRight,
+	Calendar,
+	Check,
+	ChevronDown,
+	ChevronUp,
+	CreditCard,
+	Pencil,
+	Plus,
+	Power,
+	Repeat,
+	Search,
+	Sparkles,
+	Trash2,
+	Users,
+	Wallet,
+	X,
+} from "lucide-react";
 import { supabase } from "../../../../../packages/services/supabase";
 import { financeService } from "../../../../../packages/services/finance.service";
 import {
@@ -42,12 +60,79 @@ const tituloBonito = (s: string) =>
 
 const CHAVE_IGNORADAS = "assinaturas_ignoradas";
 
-const TIPOS: Record<TipoAssinatura, { rotulo: string; curto: string; cor: string; fundo: string; icone: typeof ArrowDownLeft }> = {
-	RECEBER: { rotulo: "Alguém me paga", curto: "Me pagam", cor: "text-emerald-600 dark:text-emerald-400", fundo: "bg-emerald-50 dark:bg-emerald-500/10", icone: ArrowDownLeft },
-	PAGAR: { rotulo: "Eu pago alguém", curto: "Eu pago", cor: "text-rose-600 dark:text-rose-400", fundo: "bg-rose-50 dark:bg-rose-500/10", icone: ArrowUpRight },
-	MINHA: { rotulo: "No meu cartão/conta", curto: "No meu cartão", cor: "text-violet-600 dark:text-violet-400", fundo: "bg-violet-50 dark:bg-violet-500/10", icone: CreditCard },
-	GRUPO: { rotulo: "Dividida num grupo", curto: "Em grupo", cor: "text-sky-600 dark:text-sky-400", fundo: "bg-sky-50 dark:bg-sky-500/10", icone: Users },
+const TIPOS: Record<
+	TipoAssinatura,
+	{
+		rotulo: string;
+		curto: string;
+		cor: string;
+		fundo: string;
+		borda: string;
+		barra: string;
+		icone: typeof ArrowDownLeft;
+	}
+> = {
+	RECEBER: {
+		rotulo: "Alguém me paga",
+		curto: "Me pagam",
+		cor: "text-emerald-600 dark:text-emerald-400",
+		fundo: "bg-emerald-50 dark:bg-emerald-500/15",
+		borda: "border-emerald-200/70 dark:border-emerald-500/25",
+		barra: "from-emerald-400 to-teal-500",
+		icone: ArrowDownLeft,
+	},
+	PAGAR: {
+		rotulo: "Eu pago alguém",
+		curto: "Eu pago",
+		cor: "text-rose-600 dark:text-rose-400",
+		fundo: "bg-rose-50 dark:bg-rose-500/15",
+		borda: "border-rose-200/70 dark:border-rose-500/25",
+		barra: "from-rose-400 to-pink-500",
+		icone: ArrowUpRight,
+	},
+	MINHA: {
+		rotulo: "No meu cartão/conta",
+		curto: "No meu cartão",
+		cor: "text-violet-600 dark:text-violet-400",
+		fundo: "bg-violet-50 dark:bg-violet-500/15",
+		borda: "border-violet-200/70 dark:border-violet-500/25",
+		barra: "from-violet-500 to-indigo-500",
+		icone: CreditCard,
+	},
+	GRUPO: {
+		rotulo: "Dividida num grupo",
+		curto: "Em grupo",
+		cor: "text-sky-600 dark:text-sky-400",
+		fundo: "bg-sky-50 dark:bg-sky-500/15",
+		borda: "border-sky-200/70 dark:border-sky-500/25",
+		barra: "from-sky-400 to-blue-500",
+		icone: Users,
+	},
 };
+
+function avatarServico(nome: string, tipo: TipoAssinatura): { letras: string; classe: string } {
+	const n = (nome || "").toLowerCase();
+	const letras =
+		(nome || "A")
+			.replace(/[^a-zA-Z0-9\p{L}\s]/gu, " ")
+			.trim()
+			.split(/\s+/)
+			.slice(0, 2)
+			.map((p) => p[0]?.toUpperCase() || "")
+			.join("") || "AS";
+	if (/netflix/.test(n)) return { letras: "N", classe: "bg-red-600 text-white" };
+	if (/spotify/.test(n)) return { letras: "S", classe: "bg-emerald-500 text-white" };
+	if (/youtube/.test(n)) return { letras: "YT", classe: "bg-red-500 text-white" };
+	if (/amazon|prime/.test(n)) return { letras: "a", classe: "bg-sky-600 text-white" };
+	if (/disney/.test(n)) return { letras: "D+", classe: "bg-blue-700 text-white" };
+	if (/google|gemini/.test(n)) return { letras: "G", classe: "bg-blue-500 text-white" };
+	if (/apple|icloud/.test(n)) return { letras: "A", classe: "bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900" };
+	if (/chatgpt|openai|claude/.test(n)) return { letras: "AI", classe: "bg-teal-600 text-white" };
+	if (/max|hbo/.test(n)) return { letras: "M", classe: "bg-indigo-700 text-white" };
+	if (/claro|vivo|tim|oi/.test(n)) return { letras, classe: "bg-purple-600 text-white" };
+	if (/gym|wellhub|totalpass|smart\s*fit/.test(n)) return { letras, classe: "bg-amber-500 text-white" };
+	return { letras, classe: `${TIPOS[tipo].fundo} ${TIPOS[tipo].cor}` };
+}
 
 /** Numa assinatura de grupo: quanto é seu, quanto os outros te devem (se você paga) ou você deve (se outro paga) */
 function contaDoGrupo(a: Assinatura, grupo: Grupo | undefined) {
@@ -90,6 +175,9 @@ export default function Assinaturas() {
 	// Meses (AAAA-MM) já lançados no grupo, por assinatura
 	const [lancados, setLancados] = useState<Record<string, string[]>>({});
 	const [aba, setAba] = useState<"TODAS" | TipoAssinatura>("TODAS");
+	const [busca, setBusca] = useState("");
+	const [mostrarTodasDetectadas, setMostrarTodasDetectadas] = useState(false);
+	const [mostrarEncerradas, setMostrarEncerradas] = useState(false);
 	const [form, setForm] = useState<Partial<Assinatura> | null>(null);
 	const [pagando, setPagando] = useState<{ a: Assinatura; mesRef: string } | null>(null);
 	const [ignoradas, setIgnoradas] = useState<string[]>(() => {
@@ -296,116 +384,307 @@ export default function Assinaturas() {
 
 	if (loading) return <PageLoader />;
 
-	const visiveis = assinaturas
+	const termo = busca.trim().toLowerCase();
+	const filtradas = assinaturas
 		.filter((a) => aba === "TODAS" || a.tipo === aba)
-		.sort((x, y) => Number(y.ativa) - Number(x.ativa) || (situacoes.get(x.id)?.proximoVenc || "9").localeCompare(situacoes.get(y.id)?.proximoVenc || "9"));
+		.filter((a) => {
+			if (!termo) return true;
+			const grpNome = grupos.find((g) => g.id === a.grupo_id)?.nome || "";
+			const origNome = nomeCartao(a.cartao_id) || nomeConta(a.conta_id) || "";
+			return `${a.nome} ${a.pessoa_nome || ""} ${grpNome} ${origNome}`.toLowerCase().includes(termo);
+		})
+		.sort((x, y) => (situacoes.get(x.id)?.proximoVenc || "9").localeCompare(situacoes.get(y.id)?.proximoVenc || "9"));
+
+	const ativasVisiveis = filtradas.filter((a) => a.ativa);
+	const encerradasVisiveis = filtradas.filter((a) => !a.ativa);
+	const custoRealMensal = pagoPessoas + minhas - recebo;
+	const totalPendencias = ativas.reduce((acc, a) => acc + (situacoes.get(a.id)?.atrasados.length || 0), 0);
+	const detectadasVisiveis = mostrarTodasDetectadas ? detectadas : detectadas.slice(0, 3);
 
 	return (
 		<div className="space-y-6 pb-20">
 			{/* CABEÇALHO */}
-			<div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 sm:p-8 rounded-3xl sm:rounded-[40px] shadow-sm border border-violet-50 dark:border-slate-800">
-				<div className="space-y-1">
-					<div className="flex items-center gap-3">
-						<div className="bg-violet-100 dark:bg-violet-950/40 p-2 rounded-xl text-violet-600 dark:text-violet-400">
+			<div className="relative overflow-hidden bg-white dark:bg-slate-900 p-5 sm:p-7 rounded-3xl shadow-sm border border-slate-200/80 dark:border-slate-800">
+				<div className="pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full bg-violet-500/10 blur-3xl dark:bg-violet-500/15" />
+				<div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+					<div className="flex items-start gap-3.5">
+						<div className="p-3 rounded-2xl bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-lg shadow-violet-500/20 shrink-0">
 							<Repeat size={24} />
 						</div>
-						<h1 className="text-2xl sm:text-3xl font-black text-slate-800 dark:text-slate-100">Assinaturas</h1>
+						<div className="space-y-1">
+							<div className="flex flex-wrap items-center gap-2">
+								<h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 dark:text-slate-100">Assinaturas</h1>
+								<span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-black bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
+									{ativas.length} ativa{ativas.length === 1 ? "" : "s"}
+								</span>
+								{totalPendencias > 0 && (
+									<span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-black bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+										{totalPendencias} atrasada{totalPendencias === 1 ? "" : "s"}
+									</span>
+								)}
+							</div>
+							<p className="text-slate-500 dark:text-slate-400 font-medium text-sm">
+								Acompanhe cobranças recorrentes no cartão, rateios em grupo e acertos mensais com pessoas.
+							</p>
+						</div>
 					</div>
-					<p className="text-slate-400 dark:text-slate-500 font-medium text-sm sm:ml-12">
-						Quem te paga todo mês, quem você paga e o que cai no seu cartão
-					</p>
+					<button
+						onClick={() => setForm({ tipo: "MINHA", periodicidade: "MENSAL", inicio: `${mesAtual}-01` })}
+						className="px-5 py-3 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white rounded-2xl font-black text-sm flex items-center justify-center gap-2 shadow-md shadow-violet-500/20 transition-all cursor-pointer shrink-0">
+						<Plus size={18} /> Nova assinatura
+					</button>
 				</div>
-				<button
-					onClick={() => setForm({ tipo: "RECEBER", periodicidade: "MENSAL", inicio: `${mesAtual}-01` })}
-					className="px-6 py-3.5 bg-violet-600 hover:bg-violet-700 text-white rounded-2xl font-black flex items-center justify-center gap-2 transition-all cursor-pointer">
-					<Plus size={18} /> Nova assinatura
-				</button>
 			</div>
 
-			{/* RESUMO */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-				<Kpi titulo="Me pagam por mês" valor={recebo} cor="text-emerald-600 dark:text-emerald-400" detalhe={emAberto("RECEBER") ? `${brl(emAberto("RECEBER"))} em aberto` : "tudo em dia"} />
-				<Kpi titulo="Pago a pessoas" valor={pagoPessoas} cor="text-rose-600 dark:text-rose-400" detalhe={emAberto("PAGAR") ? `${brl(emAberto("PAGAR"))} em aberto` : "tudo em dia"} />
-				<Kpi titulo="No meu cartão/conta" valor={minhas} cor="text-violet-600 dark:text-violet-400" detalhe={`${ativas.filter((a) => a.tipo === "MINHA").length + doGrupo.filter((x) => x.c.euPago).length} assinatura(s)`} />
-				<Kpi titulo="Custo real por mês" valor={pagoPessoas + minhas - recebo} cor="text-slate-800 dark:text-slate-100" detalhe="o que você paga menos o que te pagam" />
+			{/* RESUMO KPI */}
+			<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+				<Kpi
+					destaque
+					titulo="Custo real por mês"
+					valor={custoRealMensal}
+					cor="text-slate-900 dark:text-white"
+					icone={<Wallet size={18} />}
+					iconeCls="bg-violet-600 text-white shadow-sm shadow-violet-500/30"
+					detalhe={`≈ ${brl(custoRealMensal * 12)} por ano (líquido)`}
+				/>
+				<Kpi
+					titulo="No meu cartão/conta"
+					valor={minhas}
+					cor="text-violet-600 dark:text-violet-400"
+					icone={<CreditCard size={18} />}
+					iconeCls="bg-violet-100 text-violet-600 dark:bg-violet-500/15 dark:text-violet-400"
+					detalhe={`${ativas.filter((a) => a.tipo === "MINHA").length + doGrupo.filter((x) => x.c.euPago).length} cobrança(s) recorrente(s)`}
+				/>
+				<Kpi
+					titulo="Me pagam por mês"
+					valor={recebo}
+					cor="text-emerald-600 dark:text-emerald-400"
+					icone={<ArrowDownLeft size={18} />}
+					iconeCls="bg-emerald-100 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400"
+					detalhe={emAberto("RECEBER") ? `${brl(emAberto("RECEBER"))} em aberto` : "Tudo em dia"}
+					alerta={emAberto("RECEBER") > 0}
+				/>
+				<Kpi
+					titulo="Pago a pessoas"
+					valor={pagoPessoas}
+					cor="text-rose-600 dark:text-rose-400"
+					icone={<ArrowUpRight size={18} />}
+					iconeCls="bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400"
+					detalhe={emAberto("PAGAR") ? `${brl(emAberto("PAGAR"))} em aberto` : "Tudo em dia"}
+					alerta={emAberto("PAGAR") > 0}
+				/>
 			</div>
 
 			{/* ENCONTRADAS NO EXTRATO */}
 			{detectadas.length > 0 && (
-				<div className="bg-white dark:bg-slate-900 rounded-3xl border border-amber-200/70 dark:border-amber-500/30 p-4 sm:p-5 space-y-3">
-					<div className="flex items-center gap-2">
-						<Sparkles size={16} className="text-amber-500" />
-						<h2 className="text-sm font-black text-slate-800 dark:text-slate-100">Encontrei no seu cartão/extrato</h2>
-						<span className="text-[11px] text-slate-400 font-semibold">cobranças que se repetem: acompanhe ou ignore</span>
-					</div>
-					<div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-2">
-						{detectadas.slice(0, 9).map((d) => (
-							<div key={d.chave} className="flex items-center gap-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5">
-								<div className="flex-1 min-w-0">
-									<p className="text-xs font-black text-slate-800 dark:text-slate-100 truncate">{d.descricao}</p>
-									<p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
-										{brl(d.valor)} · última {ddmm(d.ultimaData)} · {d.meses > 1 ? `${d.meses} meses` : "1 cobrança"}
-										{d.porCategoria ? ` · categoria ${d.categoria || "Assinaturas"}` : d.conhecida ? " · serviço de assinatura" : " · mesmo valor todo mês"}
-										{d.cartao_id && nomeCartao(d.cartao_id) ? ` · ${nomeCartao(d.cartao_id)}` : ""}
-									</p>
-								</div>
-								<button onClick={() => acompanhar(d)} className="text-[11px] font-black px-2.5 py-1.5 rounded-xl bg-violet-600 text-white hover:bg-violet-700 cursor-pointer">
-									Acompanhar
-								</button>
-								<button onClick={() => ignorar(d.chave)} title="Não é assinatura" className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer">
-									<X size={14} />
-								</button>
+				<div className="bg-gradient-to-br from-amber-50/80 via-white to-white dark:from-amber-500/[0.08] dark:via-slate-900 dark:to-slate-900 rounded-3xl border border-amber-200/80 dark:border-amber-500/25 p-4 sm:p-5 space-y-3.5 shadow-sm">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<div className="flex items-center gap-2.5">
+							<div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-300">
+								<Sparkles size={16} />
 							</div>
-						))}
+							<div>
+								<div className="flex items-center gap-2">
+									<h2 className="text-sm font-black text-slate-800 dark:text-slate-100">Encontrei no seu cartão/extrato</h2>
+									<span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+										{detectadas.length}
+									</span>
+								</div>
+								<p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+									Cobranças recorrentes detectadas automaticamente — acompanhe ou ignore.
+								</p>
+							</div>
+						</div>
+						{detectadas.length > 3 && (
+							<button
+								onClick={() => setMostrarTodasDetectadas((v) => !v)}
+								className="inline-flex items-center gap-1 text-xs font-black text-amber-700 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/15 px-3 py-1.5 rounded-xl transition-colors cursor-pointer">
+								{mostrarTodasDetectadas ? (
+									<>
+										Mostrar menos <ChevronUp size={14} />
+									</>
+								) : (
+									<>
+										Ver todas ({detectadas.length}) <ChevronDown size={14} />
+									</>
+								)}
+							</button>
+						)}
+					</div>
+					<div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+						{detectadasVisiveis.map((d) => {
+							const av = avatarServico(d.descricao, "MINHA");
+							return (
+								<div
+									key={d.chave}
+									className="flex items-center gap-3 rounded-2xl bg-white/90 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/60 px-3.5 py-3 shadow-xs">
+									<div className={`w-9 h-9 rounded-xl flex items-center justify-center font-black text-xs shrink-0 ${av.classe}`}>{av.letras}</div>
+									<div className="flex-1 min-w-0">
+										<p className="text-xs font-black text-slate-800 dark:text-slate-100 truncate">{tituloBonito(d.descricao)}</p>
+										<div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-semibold mt-0.5">
+											<span className="font-black text-slate-700 dark:text-slate-200 tabular-nums">{brl(d.valor)}</span>
+											<span>·</span>
+											<span>{d.meses > 1 ? `${d.meses} meses` : `última ${ddmm(d.ultimaData)}`}</span>
+											{d.cartao_id && nomeCartao(d.cartao_id) && (
+												<>
+													<span>·</span>
+													<span className="truncate max-w-[110px]">{nomeCartao(d.cartao_id)}</span>
+												</>
+											)}
+										</div>
+									</div>
+									<div className="flex items-center gap-1 shrink-0">
+										<button
+											onClick={() => acompanhar(d)}
+											className="text-[11px] font-black px-2.5 py-1.5 rounded-xl bg-violet-600 text-white hover:bg-violet-700 transition-colors cursor-pointer">
+											Acompanhar
+										</button>
+										<button
+											onClick={() => ignorar(d.chave)}
+											title="Não é assinatura"
+											className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer">
+											<X size={14} />
+										</button>
+									</div>
+								</div>
+							);
+						})}
 					</div>
 				</div>
 			)}
 
-			{/* ABAS */}
-			<div className="flex bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-x-auto gap-1">
-				{(["TODAS", "RECEBER", "PAGAR", "MINHA", "GRUPO"] as const).map((t) => (
-					<button
-						key={t}
-						onClick={() => setAba(t)}
-						className={`px-4 py-2.5 rounded-xl font-black text-xs whitespace-nowrap cursor-pointer transition-all ${
-							aba === t ? "bg-white dark:bg-slate-900 text-violet-600 dark:text-violet-400 shadow-sm" : "text-slate-600 dark:text-slate-400"
-						}`}>
-						{t === "TODAS" ? "Todas" : TIPOS[t].curto} ({t === "TODAS" ? assinaturas.length : assinaturas.filter((a) => a.tipo === t).length})
-					</button>
-				))}
+			{/* BARRA DE ABAS + BUSCA */}
+			<div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+				<div className="flex bg-slate-100/90 dark:bg-slate-800/80 p-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 overflow-x-auto gap-1">
+					{(["TODAS", "MINHA", "GRUPO", "RECEBER", "PAGAR"] as const).map((t) => {
+						const count = t === "TODAS" ? assinaturas.length : assinaturas.filter((a) => a.tipo === t).length;
+						const Icone = t === "TODAS" ? Repeat : TIPOS[t].icone;
+						const ativaAba = aba === t;
+						return (
+							<button
+								key={t}
+								onClick={() => setAba(t)}
+								className={`px-3.5 py-2 rounded-xl font-black text-xs whitespace-nowrap cursor-pointer transition-all flex items-center gap-1.5 ${
+									ativaAba
+										? "bg-white dark:bg-slate-900 text-violet-600 dark:text-violet-400 shadow-sm ring-1 ring-slate-200/60 dark:ring-slate-700"
+										: "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+								}`}>
+								<Icone size={14} />
+								<span>{t === "TODAS" ? "Todas" : TIPOS[t].curto}</span>
+								<span
+									className={`px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums ${
+										ativaAba ? "bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300" : "bg-slate-200/70 dark:bg-slate-700 text-slate-500 dark:text-slate-400"
+									}`}>
+									{count}
+								</span>
+							</button>
+						);
+					})}
+				</div>
+
+				<div className="relative md:w-64 shrink-0">
+					<Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+					<input
+						type="text"
+						value={busca}
+						onChange={(e) => setBusca(e.target.value)}
+						placeholder="Buscar assinatura ou pessoa..."
+						className="w-full pl-9 pr-8 py-2.5 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-violet-500 transition-colors"
+					/>
+					{busca && (
+						<button
+							onClick={() => setBusca("")}
+							title="Limpar busca"
+							className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer">
+							<X size={13} />
+						</button>
+					)}
+				</div>
 			</div>
 
-			{/* LISTA */}
-			{visiveis.length === 0 ? (
-				<div className="bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-slate-200 dark:border-slate-700 p-10 text-center space-y-2">
-					<Repeat className="mx-auto text-slate-300" size={36} />
-					<p className="font-black text-slate-700 dark:text-slate-200">Nenhuma assinatura aqui ainda</p>
-					<p className="text-sm text-slate-400">
-						Ex.: "Luana me paga R$ 20 todo dia 15 pela conta Google" ou "pago o Spotify da Rafaela todo dia 05".
-					</p>
+			{/* LISTA ATIVAS */}
+			{ativasVisiveis.length === 0 && encerradasVisiveis.length === 0 ? (
+				<div className="bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-slate-200 dark:border-slate-700 p-12 text-center space-y-3">
+					<div className="w-14 h-14 mx-auto rounded-2xl bg-violet-50 dark:bg-violet-500/10 text-violet-500 flex items-center justify-center">
+						<Repeat size={28} />
+					</div>
+					<div className="space-y-1">
+						<p className="font-black text-slate-800 dark:text-slate-100">{termo ? "Nenhuma assinatura encontrada" : "Nenhuma assinatura aqui ainda"}</p>
+						<p className="text-sm text-slate-400 max-w-md mx-auto">
+							{termo
+								? `Não encontramos nada para "${busca}".`
+								: 'Ex.: "Luana me paga R$ 20 todo dia 15 pela conta Google" ou "pago o Spotify da Rafaela todo dia 05".'}
+						</p>
+					</div>
+					{!termo && (
+						<button
+							onClick={() => setForm({ tipo: aba === "TODAS" ? "MINHA" : aba, periodicidade: "MENSAL", inicio: `${mesAtual}-01` })}
+							className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black cursor-pointer transition-colors">
+							<Plus size={15} /> Cadastrar primeira assinatura
+						</button>
+					)}
 				</div>
 			) : (
-				<div className="grid lg:grid-cols-2 gap-3 sm:gap-4">
-					{visiveis.map((a) => (
-						<CartaoAssinatura
-							key={a.id}
-							a={a}
-							s={situacoes.get(a.id)!}
-							pagamentos={pagamentos.filter((p) => p.assinatura_id === a.id)}
-							rateio={assinaturas.filter((x) => x.vinculada_id === a.id && x.ativa)}
-							vinculada={assinaturas.find((x) => x.id === a.vinculada_id) || null}
-							origem={a.tipo === "MINHA" || a.tipo === "GRUPO" ? nomeCartao(a.cartao_id) || nomeConta(a.conta_id) : null}
-							grupo={grupos.find((g) => g.id === a.grupo_id)}
-							lancados={lancados[a.id] || []}
-							onEditar={() => setForm(a)}
-							onApagar={() => apagar(a)}
-							onAtiva={() => alternarAtiva(a)}
-							onPagar={(mesRef) => setPagando({ a, mesRef })}
-							onSugestao={(mesRef, tx) => confirmarSugestao(a, mesRef, tx)}
-							onDesmarcar={desmarcar}
-							onAtualizarValor={(v) => atualizarValor(a, v)}
-						/>
-					))}
+				<div className="space-y-6">
+					{ativasVisiveis.length > 0 && (
+						<div className="grid lg:grid-cols-2 gap-4">
+							{ativasVisiveis.map((a) => (
+								<CartaoAssinatura
+									key={a.id}
+									a={a}
+									s={situacoes.get(a.id)!}
+									pagamentos={pagamentos.filter((p) => p.assinatura_id === a.id)}
+									rateio={assinaturas.filter((x) => x.vinculada_id === a.id && x.ativa)}
+									vinculada={assinaturas.find((x) => x.id === a.vinculada_id) || null}
+									origem={a.tipo === "MINHA" || a.tipo === "GRUPO" ? nomeCartao(a.cartao_id) || nomeConta(a.conta_id) : null}
+									grupo={grupos.find((g) => g.id === a.grupo_id)}
+									lancados={lancados[a.id] || []}
+									onEditar={() => setForm(a)}
+									onApagar={() => apagar(a)}
+									onAtiva={() => alternarAtiva(a)}
+									onPagar={(mesRef) => setPagando({ a, mesRef })}
+									onSugestao={(mesRef, tx) => confirmarSugestao(a, mesRef, tx)}
+									onDesmarcar={desmarcar}
+									onAtualizarValor={(v) => atualizarValor(a, v)}
+								/>
+							))}
+						</div>
+					)}
+
+					{encerradasVisiveis.length > 0 && (
+						<div className="space-y-3">
+							<button
+								onClick={() => setMostrarEncerradas((v) => !v)}
+								className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer">
+								<span>Encerradas ({encerradasVisiveis.length})</span>
+								{mostrarEncerradas || ativasVisiveis.length === 0 ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+							</button>
+							{(mostrarEncerradas || ativasVisiveis.length === 0) && (
+								<div className="grid lg:grid-cols-2 gap-4">
+									{encerradasVisiveis.map((a) => (
+										<CartaoAssinatura
+											key={a.id}
+											a={a}
+											s={situacoes.get(a.id)!}
+											pagamentos={pagamentos.filter((p) => p.assinatura_id === a.id)}
+											rateio={assinaturas.filter((x) => x.vinculada_id === a.id && x.ativa)}
+											vinculada={assinaturas.find((x) => x.id === a.vinculada_id) || null}
+											origem={a.tipo === "MINHA" || a.tipo === "GRUPO" ? nomeCartao(a.cartao_id) || nomeConta(a.conta_id) : null}
+											grupo={grupos.find((g) => g.id === a.grupo_id)}
+											lancados={lancados[a.id] || []}
+											onEditar={() => setForm(a)}
+											onApagar={() => apagar(a)}
+											onAtiva={() => alternarAtiva(a)}
+											onPagar={(mesRef) => setPagando({ a, mesRef })}
+											onSugestao={(mesRef, tx) => confirmarSugestao(a, mesRef, tx)}
+											onDesmarcar={desmarcar}
+											onAtualizarValor={(v) => atualizarValor(a, v)}
+										/>
+									))}
+								</div>
+							)}
+						</div>
+					)}
 				</div>
 			)}
 
@@ -445,12 +724,38 @@ export default function Assinaturas() {
 	);
 }
 
-function Kpi({ titulo, valor, cor, detalhe }: { titulo: string; valor: number; cor: string; detalhe: string }) {
+function Kpi({
+	titulo,
+	valor,
+	cor,
+	detalhe,
+	icone,
+	iconeCls,
+	destaque,
+	alerta,
+}: {
+	titulo: string;
+	valor: number;
+	cor: string;
+	detalhe: string;
+	icone: React.ReactNode;
+	iconeCls: string;
+	destaque?: boolean;
+	alerta?: boolean;
+}) {
 	return (
-		<div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-100 dark:border-slate-800 shadow-sm min-w-0">
-			<p className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-1">{titulo}</p>
-			<p className={`text-xl sm:text-2xl font-black ${cor} truncate`}>{brl(valor)}</p>
-			<p className="text-[11px] text-slate-400 font-semibold mt-0.5 truncate">{detalhe}</p>
+		<div
+			className={`p-4 sm:p-5 rounded-3xl border shadow-sm min-w-0 transition-all ${
+				destaque
+					? "bg-gradient-to-br from-violet-50 via-white to-indigo-50/50 dark:from-violet-500/15 dark:via-slate-900 dark:to-indigo-500/10 border-violet-200/80 dark:border-violet-500/30"
+					: "bg-white dark:bg-slate-900 border-slate-200/70 dark:border-slate-800"
+			}`}>
+			<div className="flex items-center justify-between gap-2 mb-3">
+				<p className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">{titulo}</p>
+				<div className={`p-2 rounded-xl shrink-0 ${iconeCls}`}>{icone}</div>
+			</div>
+			<p className={`text-2xl font-black tracking-tight tabular-nums ${cor} truncate`}>{brl(valor)}</p>
+			<p className={`text-xs font-semibold mt-1 truncate ${alerta ? "text-amber-600 dark:text-amber-400" : "text-slate-500 dark:text-slate-400"}`}>{detalhe}</p>
 		</div>
 	);
 }
@@ -530,132 +835,195 @@ function CartaoAssinatura(props: {
 
 	const recebidoNoRateio = rateio.filter((r) => r.tipo === "RECEBER").reduce((t, r) => t + valorMensal(r), 0);
 	const precoMudou = a.tipo === "MINHA" && s.ultimaCobranca && Math.abs(s.ultimaCobranca.valor - Number(a.valor)) >= 0.01;
+	const av = avatarServico(a.nome, a.tipo);
 
 	return (
-		<div className={`bg-white dark:bg-slate-900 rounded-3xl border border-slate-100 dark:border-slate-800 shadow-sm p-4 sm:p-5 space-y-3 ${a.ativa ? "" : "opacity-60"}`}>
-			<div className="flex items-start gap-3">
-				<div className={`p-2.5 rounded-2xl ${tipo.fundo} ${tipo.cor} shrink-0`}>
-					<Icone size={20} />
-				</div>
-				<div className="flex-1 min-w-0">
-					<p className="font-black text-slate-800 dark:text-slate-100 truncate">{a.nome}</p>
-					<p className="text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">
-						{a.tipo === "RECEBER" && `${a.pessoa_nome || "Alguém"} te paga · `}
-						{a.tipo === "PAGAR" && `Você paga ${a.pessoa_nome || "alguém"} · `}
-						{a.tipo === "MINHA" && origem && `${origem} · `}
-						{a.tipo === "GRUPO" && `${grupo?.nome || "Grupo"} · ${g?.euPago ? "você paga" : `${g?.pagador || "alguém"} paga`} · `}
-						{recorrencia}
-					</p>
-					{g && grupo && (
-						<p className="text-[11px] font-bold mt-0.5 truncate">
-							<span className="text-slate-500 dark:text-slate-400">sua parte {brl(g.minhaParte)}</span>
-							{g.euPago ? (
-								<span className="text-emerald-600 dark:text-emerald-400"> · o grupo te deve {brl(g.outros)}</span>
-							) : (
-								<span className="text-rose-600 dark:text-rose-400"> · você deve a {g.pagador}</span>
+		<div
+			className={`group relative overflow-hidden bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm hover:shadow-md hover:border-slate-300/80 dark:hover:border-slate-700 transition-all flex flex-col ${
+				a.ativa ? "" : "opacity-65"
+			}`}>
+			{/* Faixa superior de identificação do tipo */}
+			<div className={`h-1 w-full bg-gradient-to-r ${tipo.barra}`} />
+
+			<div className="p-4 sm:p-5 space-y-3.5 flex-1 flex flex-col">
+				{/* TOPO: Avatar + Nome + Valor */}
+				<div className="flex items-start gap-3.5">
+					<div className="relative shrink-0">
+						<div className={`w-11 h-11 rounded-2xl flex items-center justify-center font-black text-sm shadow-xs ${av.classe}`}>{av.letras}</div>
+						<div
+							title={tipo.rotulo}
+							className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-lg flex items-center justify-center border-2 border-white dark:border-slate-900 ${tipo.fundo} ${tipo.cor}`}>
+							<Icone size={11} />
+						</div>
+					</div>
+					<div className="flex-1 min-w-0">
+						<div className="flex items-center gap-2">
+							<p className="font-black text-base text-slate-900 dark:text-slate-100 truncate">{a.nome}</p>
+						</div>
+						<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+							{a.tipo === "RECEBER" && <span className="truncate">{a.pessoa_nome || "Alguém"} te paga</span>}
+							{a.tipo === "PAGAR" && <span className="truncate">Você paga {a.pessoa_nome || "alguém"}</span>}
+							{a.tipo === "MINHA" && origem && <span className="truncate">{origem}</span>}
+							{a.tipo === "GRUPO" && (
+								<span className="truncate">
+									{grupo?.nome || "Grupo"} · {g?.euPago ? "você paga" : `${g?.pagador || "alguém"} paga`}
+								</span>
 							)}
+							<span className="inline-flex items-center gap-1 text-slate-400 dark:text-slate-500">
+								<Calendar size={11} />
+								{recorrencia}
+							</span>
+						</div>
+					</div>
+					<div className="text-right shrink-0">
+						<p className={`text-lg font-black tabular-nums leading-tight ${tipo.cor}`}>{brl(a.valor)}</p>
+						<p className="text-[10px] font-bold text-slate-400 uppercase tracking-wide mt-0.5">
+							{a.periodicidade === "ANUAL" ? `ano · ${brl(valorMensal(a))}/mês` : "por mês"}
 						</p>
+					</div>
+				</div>
+
+				{/* STATUS + BADGES */}
+				<div className="flex flex-wrap items-center gap-2">
+					<span className={`inline-flex items-center text-[11px] font-black px-2.5 py-1 rounded-full ${status.cls}`}>{status.texto}</span>
+					<span className={`inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full ${tipo.fundo} ${tipo.cor}`}>
+						{tipo.curto}
+					</span>
+					{vinculada && (
+						<span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-full">
+							parte de {vinculada.nome}
+						</span>
 					)}
 				</div>
-				<div className="text-right shrink-0">
-					<p className={`text-lg font-black ${tipo.cor}`}>{brl(a.valor)}</p>
-					<p className="text-[10px] font-bold text-slate-400 uppercase">{a.periodicidade === "ANUAL" ? "por ano" : "por mês"}</p>
-				</div>
-			</div>
 
-			<div className="flex flex-wrap items-center gap-2">
-				<span className={`text-[11px] font-black px-2.5 py-1 rounded-full ${status.cls}`}>{status.texto}</span>
-				{vinculada && <span className="text-[11px] font-semibold text-slate-400">parte de {vinculada.nome}</span>}
+				{/* DIVISÃO DE GRUPO OU RATEIO */}
+				{g && grupo && (
+					<div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60 px-3 py-2 text-xs">
+						<span className="font-bold text-slate-600 dark:text-slate-300">
+							Sua parte: <strong className="font-black text-slate-900 dark:text-slate-100 tabular-nums">{brl(g.minhaParte)}</strong>
+						</span>
+						{g.euPago ? (
+							<span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums">Grupo te deve {brl(g.outros)}</span>
+						) : (
+							<span className="font-black text-rose-600 dark:text-rose-400">Você deve a {g.pagador}</span>
+						)}
+					</div>
+				)}
+
 				{a.tipo === "MINHA" && recebidoNoRateio > 0 && (
-					<span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-						te pagam {brl(recebidoNoRateio)} · seu custo {brl(Math.max(0, valorMensal(a) - recebidoNoRateio))}
-					</span>
+					<div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/60 dark:border-emerald-500/20 px-3 py-2 text-xs">
+						<span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">Te pagam {brl(recebidoNoRateio)}</span>
+						<span className="font-black text-slate-800 dark:text-slate-100 tabular-nums">
+							Seu custo: {brl(Math.max(0, valorMensal(a) - recebidoNoRateio))}
+						</span>
+					</div>
 				)}
-			</div>
 
-			{precoMudou && a.ativa && (
-				<div className="flex items-center gap-2 rounded-2xl bg-amber-50 dark:bg-amber-500/10 px-3 py-2 text-xs">
-					<span className="flex-1 font-semibold text-amber-800 dark:text-amber-200">
-						A última cobrança ({ddmm(s.ultimaCobranca!.data)}) veio {brl(s.ultimaCobranca!.valor)}, diferente de {brl(a.valor)}.
-					</span>
-					<button onClick={() => props.onAtualizarValor(s.ultimaCobranca!.valor)} className="font-black text-amber-700 dark:text-amber-300 hover:underline cursor-pointer shrink-0">
-						Atualizar valor
-					</button>
-				</div>
-			)}
-
-			{s.sugestao && a.ativa && (
-				<div className="flex items-center gap-2 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 px-3 py-2 text-xs">
-					<Sparkles size={14} className="text-emerald-600 shrink-0" />
-					<span className="flex-1 min-w-0 font-semibold text-emerald-800 dark:text-emerald-200 truncate">
-						Achei no extrato: {s.sugestao.tx.descricao} · {brl(s.sugestao.tx.valor)} em {ddmm(s.sugestao.tx.data)} ({nomeMes(s.sugestao.mesRef)})
-					</span>
-					<button onClick={() => props.onSugestao(s.sugestao!.mesRef, s.sugestao!.tx)} className="font-black text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer shrink-0">
-						Confirmar
-					</button>
-				</div>
-			)}
-
-			{a.tipo === "GRUPO" && historico.length > 0 && (
-				<div className="flex flex-wrap gap-1.5">
-					{historico.map((ref) => {
-						const ok = lancados.includes(ref);
-						return (
-							<span
-								key={ref}
-								title={ok ? `${nomeMes(ref)} lançado no grupo` : `${nomeMes(ref)} ainda não lançado`}
-								className={`text-[10px] font-black px-2 py-1 rounded-lg ${
-									ok ? "bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
-								}`}>
-								{ok ? "✓" : "·"} {nomeMes(ref)}
-							</span>
-						);
-					})}
-				</div>
-			)}
-
-			{a.tipo !== "MINHA" && a.tipo !== "GRUPO" && historico.length > 0 && (
-				<div className="flex flex-wrap gap-1.5">
-					{historico.map((ref) => {
-						const p = pagamentos.find((x) => x.competencia.slice(0, 7) === ref);
-						const vencido = vencimentoNoMes(a, ref) < hojeISO();
-						return (
-							<button
-								key={ref}
-								onClick={() => (p ? props.onDesmarcar(p) : a.ativa && props.onPagar(ref))}
-								title={p ? `${a.tipo === "RECEBER" ? "Recebido" : "Pago"} em ${dataBR(p.pago_em)} · toque para desfazer` : `Marcar ${nomeMes(ref)} como ${a.tipo === "RECEBER" ? "recebido" : "pago"}`}
-								className={`text-[10px] font-black px-2 py-1 rounded-lg cursor-pointer ${
-									p
-										? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-										: vencido
-											? "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
-											: "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
-								}`}>
-								{p ? "✓" : vencido ? "!" : "·"} {nomeMes(ref)}
-							</button>
-						);
-					})}
-				</div>
-			)}
-
-			<div className="flex items-center gap-1 pt-1 border-t border-slate-100 dark:border-slate-800">
-				{a.tipo !== "MINHA" && a.ativa && s.pendentes.length > 0 && (
-					<button
-						onClick={() => props.onPagar(s.pendentes[0])}
-						className="mr-auto mt-2 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black cursor-pointer">
-						<Check size={14} /> {verbo} {nomeMes(s.pendentes[0])}
-					</button>
+				{precoMudou && a.ativa && (
+					<div className="flex items-center gap-2 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 px-3 py-2 text-xs">
+						<span className="flex-1 font-semibold text-amber-800 dark:text-amber-200">
+							Última cobrança ({ddmm(s.ultimaCobranca!.data)}) veio <strong>{brl(s.ultimaCobranca!.valor)}</strong>, diferente de {brl(a.valor)}.
+						</span>
+						<button
+							onClick={() => props.onAtualizarValor(s.ultimaCobranca!.valor)}
+							className="font-black text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-500/20 px-2.5 py-1 rounded-lg hover:bg-amber-200/70 cursor-pointer shrink-0">
+							Atualizar
+						</button>
+					</div>
 				)}
-				<div className="ml-auto mt-2 flex items-center gap-1">
-					<button onClick={props.onAtiva} className="px-2.5 py-1.5 rounded-xl text-[11px] font-black text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-						{a.ativa ? "Encerrar" : "Reativar"}
-					</button>
-					<button onClick={props.onEditar} title="Editar" className="p-2 rounded-xl text-slate-400 hover:text-violet-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-						<Pencil size={15} />
-					</button>
-					<button onClick={props.onApagar} title="Apagar" className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-						<Trash2 size={15} />
-					</button>
+
+				{s.sugestao && a.ativa && (
+					<div className="flex items-center gap-2 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/25 px-3 py-2 text-xs">
+						<Sparkles size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+						<span className="flex-1 min-w-0 font-semibold text-emerald-800 dark:text-emerald-200 truncate">
+							No extrato: {s.sugestao.tx.descricao} · {brl(s.sugestao.tx.valor)} ({ddmm(s.sugestao.tx.data)})
+						</span>
+						<button
+							onClick={() => props.onSugestao(s.sugestao!.mesRef, s.sugestao!.tx)}
+							className="font-black text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 rounded-lg cursor-pointer shrink-0">
+							Confirmar
+						</button>
+					</div>
+				)}
+
+				{/* HISTÓRICO DE MESES */}
+				{a.tipo === "GRUPO" && historico.length > 0 && (
+					<div className="flex flex-wrap gap-1.5">
+						{historico.map((ref) => {
+							const ok = lancados.includes(ref);
+							return (
+								<span
+									key={ref}
+									title={ok ? `${nomeMes(ref)} lançado no grupo` : `${nomeMes(ref)} ainda não lançado`}
+									className={`text-[11px] font-black px-2.5 py-1 rounded-xl border ${
+										ok
+											? "bg-sky-50 text-sky-700 border-sky-200/70 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/25"
+											: "bg-slate-50 text-slate-400 border-slate-200/70 dark:bg-slate-800/80 dark:text-slate-500 dark:border-slate-700"
+									}`}>
+									{ok ? "✓" : "·"} {nomeMes(ref)}
+								</span>
+							);
+						})}
+					</div>
+				)}
+
+				{a.tipo !== "MINHA" && a.tipo !== "GRUPO" && historico.length > 0 && (
+					<div className="flex flex-wrap gap-1.5">
+						{historico.map((ref) => {
+							const p = pagamentos.find((x) => x.competencia.slice(0, 7) === ref);
+							const vencido = vencimentoNoMes(a, ref) < hojeISO();
+							return (
+								<button
+									key={ref}
+									onClick={() => (p ? props.onDesmarcar(p) : a.ativa && props.onPagar(ref))}
+									title={
+										p
+											? `${a.tipo === "RECEBER" ? "Recebido" : "Pago"} em ${dataBR(p.pago_em)} · clique para desfazer`
+											: `Marcar ${nomeMes(ref)} como ${a.tipo === "RECEBER" ? "recebido" : "pago"}`
+									}
+									className={`text-[11px] font-black px-2.5 py-1 rounded-xl border transition-all cursor-pointer ${
+										p
+											? "bg-emerald-50 text-emerald-700 border-emerald-200/70 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25"
+											: vencido
+												? "bg-rose-50 text-rose-700 border-rose-200/70 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/25"
+												: "bg-slate-50 text-slate-500 border-slate-200/70 hover:border-violet-300 dark:bg-slate-800/80 dark:text-slate-400 dark:border-slate-700"
+									}`}>
+									{p ? "✓" : vencido ? "!" : "·"} {nomeMes(ref)}
+								</button>
+							);
+						})}
+					</div>
+				)}
+
+				{/* RODAPÉ DE AÇÕES */}
+				<div className="mt-auto pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-1.5">
+					{a.tipo !== "MINHA" && a.tipo !== "GRUPO" && a.ativa && s.pendentes.length > 0 && (
+						<button
+							onClick={() => props.onPagar(s.pendentes[0])}
+							className="mr-auto flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black shadow-xs transition-colors cursor-pointer">
+							<Check size={14} /> {verbo} {nomeMes(s.pendentes[0])}
+						</button>
+					)}
+					<div className="ml-auto flex items-center gap-1">
+						<button
+							onClick={props.onAtiva}
+							className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer">
+							<Power size={12} />
+							{a.ativa ? "Encerrar" : "Reativar"}
+						</button>
+						<button
+							onClick={props.onEditar}
+							title="Editar"
+							className="p-2 rounded-xl text-slate-400 hover:text-violet-600 hover:bg-violet-50 dark:hover:bg-violet-500/10 transition-colors cursor-pointer">
+							<Pencil size={15} />
+						</button>
+						<button
+							onClick={props.onApagar}
+							title="Apagar"
+							className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer">
+							<Trash2 size={15} />
+						</button>
+					</div>
 				</div>
 			</div>
 		</div>
@@ -786,10 +1154,15 @@ function FormAssinatura(props: {
 	};
 
 	return (
-		<div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[110] flex items-center justify-center p-2 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true">
-			<div className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 p-5 sm:p-6 space-y-4 my-auto">
-				<div className="flex items-center justify-between">
-					<h2 className="text-lg font-black text-slate-800 dark:text-slate-100">{editando ? "Editar assinatura" : "Nova assinatura"}</h2>
+		<div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-[110] flex items-center justify-center p-2 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true">
+			<div className="bg-white dark:bg-slate-900 w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 space-y-4 my-auto">
+				<div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+					<div className="flex items-center gap-2.5">
+						<div className="p-2 rounded-xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-400">
+							<Repeat size={18} />
+						</div>
+						<h2 className="text-lg font-black text-slate-800 dark:text-slate-100">{editando ? "Editar assinatura" : "Nova assinatura"}</h2>
+					</div>
 					<button onClick={props.onFechar} className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
 						<X size={18} />
 					</button>
@@ -1097,9 +1470,9 @@ function PagamentoModal(props: {
 	);
 
 	return (
-		<div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[110] flex items-center justify-center p-2 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true">
-			<div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 p-5 sm:p-6 space-y-4 my-auto">
-				<div className="flex items-start justify-between gap-2">
+		<div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-[110] flex items-center justify-center p-2 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true">
+			<div className="bg-white dark:bg-slate-900 w-full max-w-md max-h-[92vh] overflow-y-auto rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 space-y-4 my-auto">
+				<div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
 					<div>
 						<h2 className="text-lg font-black text-slate-800 dark:text-slate-100">
 							{recebendo ? "Recebi" : "Paguei"} · {a.nome}
