@@ -168,12 +168,14 @@ export default function GastosWeb() {
 		return filtrados.slice(inicio, inicio + itensPorPagina);
 	}, [filtrados, paginaAtual, itensPorPagina]);
 
-	// Totais calculados com base nos filtros atuais
+	// Totais calculados com base nos filtros atuais (usando situacaoPagamento para nunca contar em dobro)
 	const totalPago = useMemo(() => {
 		return filtrados
-			.filter(d => (d.status === 'confirmada' || !d.status) && contaNoTotal(d))
+			.filter(d => contaNoTotal(d))
 			.reduce((acc, curr) => {
-				const val = Number(curr.valor || 0);
+				const sit = situacaoPagamento(curr);
+				const val = sit.quitado ? Number(curr.valor || 0) : sit.pago;
+				if (val <= 0) return acc;
 				return curr.tipo === "ESTORNO" ? acc - val : acc + val;
 			}, 0);
 	}, [filtrados]);

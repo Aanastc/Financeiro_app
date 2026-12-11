@@ -5,7 +5,6 @@ import {
 	Calendar,
 	CheckCircle2,
 	ChevronRight,
-	Clock,
 	Loader2,
 	RotateCcw,
 	Send,

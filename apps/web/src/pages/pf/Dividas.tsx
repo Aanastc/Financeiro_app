@@ -15,6 +15,7 @@ import {
 import { Toaster, toast } from "react-hot-toast";
 import AddDividaModal from "../../components/AddDividaModal";
 import DividaDetalheModal from "../../components/DividaDetalheModal";
+import { ehRenegociacaoDeCartao } from "../../../../../packages/utils/dividas";
 import { resumoDivida } from "../../lib/quitacaoDivida";
 
 const moedaBR = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -69,17 +70,18 @@ export default function DividasWeb() {
 		let totalRenegociacoes = 0;
 		
 		dividas.forEach(d => {
-			const dDesc = (d.descricao || "").toLowerCase();
-			const tipo = (d.tipo || "").toLowerCase();
-			const isReneg = tipo === 'renegociacao_cartao' || dDesc.includes("renegocia") || dDesc.includes("acordo");
+			const isReneg = ehRenegociacaoDeCartao(d);
 
 			if (d.status !== 'quitada') {
 				totalOriginal += Number(d.valor_original || 0);
 				
-				const pendentes = (d.parcelas_divida || []).filter((p: any) => p.status === 'pendente');
+				const parcelas = d.parcelas_divida || [];
+				const pendentes = parcelas.filter((p: any) => p.status === 'pendente');
 				parcelasPendentesCount += pendentes.length;
 				
-				const saldoItem = pendentes.reduce((acc: number, p: any) => acc + Number(p.valor_esperado || 0), 0) || Number(d.valor_atual || d.valor_original || 0);
+				const saldoItem = parcelas.length > 0
+					? pendentes.reduce((acc: number, p: any) => acc + Number(p.valor_esperado || 0), 0)
+					: Number(d.valor_atual || d.valor_original || 0);
 				saldoDevedor += saldoItem;
 
 				if (isReneg) {
@@ -100,7 +102,7 @@ export default function DividasWeb() {
 		const tipo = (d.tipo || "").toLowerCase();
 		const desc = (d.descricao || "").toLowerCase();
 
-		if (tipo === "renegociacao_cartao" || desc.includes("renegocia") || desc.includes("acordo")) {
+		if (ehRenegociacaoDeCartao(d)) {
 			return {
 				label: "Renegociação de Cartão",
 				icon: <CreditCard size={14} />,
@@ -133,17 +135,9 @@ export default function DividasWeb() {
 		
 		let list = ativas;
 		if (abaAtiva === 'emprestimos') {
-			list = list.filter(d => {
-				const desc = (d.descricao || "").toLowerCase();
-				const tipo = (d.tipo || "").toLowerCase();
-				return tipo !== 'renegociacao_cartao' && !desc.includes("renegocia") && !desc.includes("acordo");
-			});
+			list = list.filter(d => !ehRenegociacaoDeCartao(d));
 		} else if (abaAtiva === 'renegociacoes') {
-			list = list.filter(d => {
-				const desc = (d.descricao || "").toLowerCase();
-				const tipo = (d.tipo || "").toLowerCase();
-				return tipo === 'renegociacao_cartao' || desc.includes("renegocia") || desc.includes("acordo");
-			});
+			list = list.filter(d => ehRenegociacaoDeCartao(d));
 		}
 		return list;
 	}, [abaAtiva, ativas, quitadas]);
@@ -246,7 +240,7 @@ export default function DividasWeb() {
 							: 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
 					}`}
 				>
-					<Banknote size={16} /> Empréstimos & Consignados ({ativas.filter(d => !(d.tipo === 'renegociacao_cartao' || (d.descricao || "").toLowerCase().includes("renegocia"))).length})
+					<Banknote size={16} /> Empréstimos & Consignados ({ativas.filter(d => !ehRenegociacaoDeCartao(d)).length})
 				</button>
 
 				<button
@@ -257,7 +251,7 @@ export default function DividasWeb() {
 							: 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
 					}`}
 				>
-					<CreditCard size={16} /> Renegociações de Cartão ({ativas.filter(d => d.tipo === 'renegociacao_cartao' || (d.descricao || "").toLowerCase().includes("renegocia")).length})
+					<CreditCard size={16} /> Renegociações de Cartão ({ativas.filter(d => ehRenegociacaoDeCartao(d)).length})
 				</button>
 
 				<button

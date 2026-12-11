@@ -27,6 +27,9 @@ import { despesasCompartilhadasService } from "../../../packages/services/despes
 import type { Grupo } from "../../../packages/services/despesas-compartilhadas.service";
 import { conviteService, type DespesaCompartilhadaComigo } from "../../../packages/services/convite.service";
 import { getFaturaMesReferencia } from "../../../packages/utils/cartao.utils";
+import { semParcelasPrevistasRepetidas } from "../../../packages/utils/parcelas";
+import { diaNoMes } from "../../../packages/utils/datas";
+import { buscarTodasPaginas } from "../../../packages/services/paginacao";
 import CategoryBreakdown from "./components/CategoryBreakdown";
 import EmpresaPage from "./pages/pj/Empresa";
 import { minhasEmpresas, idsDaEmpresa, ehDaEmpresa, type Empresa } from "../../../packages/services/empresa.service";
@@ -164,7 +167,17 @@ export default function HomeWeb() {
 				saldoAtual, resTransacoes, resInv, resDiv, resDevedores, resCartoes, resLastTransacao, resCountTransacoes, resContas, resContatos, resTransacoesCredores, resGrupos, resCompartilhadas
 			] = await Promise.all([
 				financeService.getGlobalBalance(user.id).catch(() => 0),
-				supabase.from("transacoes").select("*, categorias(nome), contas_bancarias(nome, tipo)").eq("usuario_id", user.id).gte("data", startOfYear).lte("data", endOfYear),
+				buscarTodasPaginas<any>((de, ate) =>
+					supabase
+						.from("transacoes")
+						.select("*, categorias(nome), contas_bancarias(nome, tipo)")
+						.eq("usuario_id", user.id)
+						.gte("data", startOfYear)
+						.lte("data", endOfYear)
+						.order("data", { ascending: false })
+						.order("id")
+						.range(de, ate),
+				).then((data) => ({ data })).catch(() => ({ data: [] })),
 				supabase.from("investimentos").select("*").eq("usuario_id", user.id),
 				financeService.getDividas(user.id).catch(() => []),
 				financeService.getDevedores(user.id).catch(() => []),
@@ -218,6 +231,8 @@ export default function HomeWeb() {
 				let isCredorItem = false;
 				let valorParcela = Number(g.valor || 0);
 				let valorOriginal = valorParcela;
+				let valorPago = 0;
+				let recusado = false;
 
 				if (g.observacao && g.observacao.trim().startsWith("{")) {
 					try {
@@ -226,11 +241,13 @@ export default function HomeWeb() {
 							contatoEncontrado = contatosList.find((c: any) => c.id === meta.parceria_credor_id);
 							isCredorItem = true;
 							valorOriginal = meta.valor_total || valorParcela;
+							valorPago = Number(meta.valor_pago) || 0;
+							recusado = meta.resposta_cobranca === "recusada";
 						}
 					} catch (e) {}
 				}
 
-				if (isCredorItem && contatoEncontrado) {
+				if (isCredorItem && contatoEncontrado && !recusado) {
 					const cId = contatoEncontrado.id;
 					if (!credoresMap.has(cId)) {
 						credoresMap.set(cId, { contato: contatoEncontrado, total_devido: 0, itens: [] });
@@ -248,9 +265,12 @@ export default function HomeWeb() {
 						id: g.id,
 						descricao: g.descricao,
 						data: g.data,
+						valor: valorParcela,
 						valor_parcela_usuario: valorParcela,
 						valor_original: valorOriginal,
+						valor_pago: g.terceiro_pago ? valorParcela : Math.min(valorParcela, valorPago),
 						quitado: g.terceiro_pago || false,
+						observacao: g.observacao,
 						cartao_nome: cartaoNome,
 						conta_nome: contaNome,
 						forma_pagamento: formaPagamento,
@@ -262,7 +282,7 @@ export default function HomeWeb() {
 			const credoresList = Array.from(credoresMap.values()).map(c => {
 				const total_devido = c.itens
 					.filter((i: any) => !i.quitado)
-					.reduce((sum: number, i: any) => sum + Number(i.valor_parcela_usuario), 0);
+					.reduce((sum: number, i: any) => sum + Math.max(0, Number(i.valor_parcela_usuario) - Number(i.valor_pago || 0)), 0);
 				return { ...c, total_devido };
 			});
 			setCredores(credoresList);
@@ -280,30 +300,26 @@ export default function HomeWeb() {
 				const tp = (t.tipo || "").toUpperCase();
 				return tp === "DESPESA" || tp === "GASTO" || tp === "SAIDA";
 			};
-			const isFatura = (t: any) => {
-				const tp = (t.tipo || "").toUpperCase();
-				return tp === "PAGAMENTO_FATURA" || tp === "FATURA";
-			};
 			const isEstorno = (t: any) => {
 				const tp = (t.tipo || "").toUpperCase();
 				return tp === "ESTORNO";
 			};
 
 			const entradas = txList.filter(isEntrada);
-			const gastos = txList.filter(isGasto);
-			const faturas = txList.filter(isFatura);
+			const gastos = semParcelasPrevistasRepetidas(txList.filter(isGasto));
 			const estornos = txList.filter(isEstorno);
 
 			setStats(prev => ({ ...prev, saldoTotal: saldoPessoal }));
 			setRawEntradas(entradas);
 			setRawGastos(gastos);
 			setRawEstornos(estornos);
-			setRawFaturas(faturas);
 			setRawInvestimentos((resInv?.data || []).filter((i: any) => !(i.conta_id && idsPJ.contas.has(i.conta_id))));
 
 			const mappedDividas = (resDiv || []).map((d: any) => {
 				const proximaParcela = (d.parcelas_divida || []).find((p: any) => p.status !== 'paga');
-				const valorParcela = proximaParcela ? Number(proximaParcela.valor) : (Number(d.valor_atual || d.valor_original || 0) / (d.quantidade_parcelas || 1));
+				const valorParcela = proximaParcela
+					? Number(proximaParcela.valor_esperado ?? proximaParcela.valor ?? 0)
+					: (Number(d.valor_atual || d.valor_original || 0) / (d.quantidade_parcelas || 1));
 				return {
 					...d,
 					valor_total: Number(d.valor_atual || d.valor_original || 0),
@@ -346,23 +362,25 @@ export default function HomeWeb() {
 			setHasLaunchesThisMonth((resCountTransacoes?.count || 0) > 0);
 
 			if (cartoesPessoais.length > 0) {
-				const lastMonths: string[] = [];
-				const dDate = new Date();
-				for (let i = 0; i < 3; i++) {
-					lastMonths.push(`${dDate.getFullYear()}-${String(dDate.getMonth() + 1).padStart(2, '0')}`);
-					dDate.setMonth(dDate.getMonth() - 1);
-				}
-
-				const faturasPromises: Promise<any>[] = [];
-				cartoesPessoais.forEach((c: any) => {
-					lastMonths.forEach((m) => {
-						faturasPromises.push(financeService.getFaturaMensal(user.id, c.id, m).then(res => ({ ...res, mesReferencia: m })).catch(() => null));
-					});
-				});
-
-				const faturasResult = await Promise.all(faturasPromises);
-				setRawFaturasNaoPagas(faturasResult.filter((f: any) => f && f.totalFatura > 0 && f.pendente > 0.01));
+				const todasFaturas = await financeService.getAllFaturas(user.id).catch(() => []);
+				const idsCartoesPessoais = new Set(cartoesPessoais.map((c: any) => c.id));
+				const faturasPessoais = (todasFaturas || []).filter((f: any) => idsCartoesPessoais.has(f.cartao_id));
+				setRawFaturas(faturasPessoais);
+				setRawFaturasNaoPagas(
+					faturasPessoais
+						.filter((f: any) => {
+							if (f.status === "paga" || f.status === "renegociada") return false;
+							const pendente = Math.max(0, Number(f.valor_total || 0) - Number(f.valor_pago || 0));
+							return pendente > 0.01;
+						})
+						.map((f: any) => ({
+							...f,
+							cartao: cartoesPessoais.find((c: any) => c.id === f.cartao_id) || f.cartoes,
+							pendente: Math.max(0, Math.round((Number(f.valor_total || 0) - Number(f.valor_pago || 0)) * 100) / 100),
+						})),
+				);
 			} else {
+				setRawFaturas([]);
 				setRawFaturasNaoPagas([]);
 			}
 		} catch (err) {
@@ -415,9 +433,9 @@ export default function HomeWeb() {
 			const mStr = String(m).padStart(2, "0");
 			const mesAnoStr = `${y}-${mStr}`;
 
-			// 1. Gastos operacionais à vista / débito / Pix (excluindo crédito para evitar dupla contagem)
+			// 1. Gastos operacionais à vista / débito / Pix (excluindo cartão de crédito para evitar dupla contagem)
 			const gastosAVista = rawGastos
-				.filter(g => g.considerar_soma !== false && g.metodo_pagamento !== "Crédito" && isSameMonthYear(g.data, y, m))
+				.filter(g => g.considerar_soma !== false && !g.cartao_id && isSameMonthYear(g.data, y, m))
 				.reduce((acc, cur) => acc + Number(cur.valor || 0), 0);
 			// Só estornos fora do cartão: os do cartão já abatem a fatura logo abaixo (antes contavam duas vezes)
 			const estornosMes = rawEstornos
@@ -435,7 +453,7 @@ export default function HomeWeb() {
 
 				// Gastos de compras com o cartão
 				const comprasCartao = rawGastos
-					.filter(g => g.cartao_id === c.id && (!g.data ? false : getFaturaMesReferencia(g.data, fechamentoDia, vencimentoDia, c) === mesAnoStr))
+					.filter(g => g.considerar_soma !== false && g.cartao_id === c.id && (!g.data ? false : getFaturaMesReferencia(g.data, fechamentoDia, vencimentoDia, c) === mesAnoStr))
 					.reduce((acc, cur) => acc + Number(cur.valor || 0), 0);
 				const estornosCartao = rawEstornos
 					.filter(e => e.cartao_id === c.id && (!e.data ? false : getFaturaMesReferencia(e.data, fechamentoDia, vencimentoDia, c) === mesAnoStr))
@@ -457,19 +475,13 @@ export default function HomeWeb() {
 					}
 				});
 
-				// Histórico de pagamento de fatura se já realizado em meses passados
+				// Histórico de pagamento de fatura (tabela faturas)
 				const pagtoHist = rawFaturas
-					.filter(p => p.cartao_id === c.id && p.mes_referencia === mesAnoStr)
-					.reduce((acc, cur) => acc + Number(cur.valor || 0), 0);
+					.filter(f => f.cartao_id === c.id && String(f.data_vencimento || "").slice(0, 7) === mesAnoStr)
+					.reduce((acc, f) => acc + Number(f.valor_pago || 0), 0);
 
 				totalFaturas += Math.max(pagtoHist, comprasLiquidas + parcelaAcordo);
 			});
-
-			// Gastos no crédito sem cartao_id
-			const comprasCreditoAvulsas = rawGastos
-				.filter(g => !g.cartao_id && g.metodo_pagamento === "Crédito" && isSameMonthYear(g.data, y, m))
-				.reduce((acc, cur) => acc + Number(cur.valor || 0), 0);
-			totalFaturas += comprasCreditoAvulsas;
 
 			// 3. Parcelas de Empréstimos e Financiamentos (que não sejam acordos de cartão já computados)
 			let totalEmprestimos = 0;
@@ -569,7 +581,7 @@ export default function HomeWeb() {
 		return cartoes.map((c: any) => {
 			const fechamentoDia = c.fechamento_dia || 1;
 			const vencimentoDia = c.vencimento_dia || 1;
-			const gastosCartao = rawGastos.filter(g => g.cartao_id === c.id && (!g.data ? false : getFaturaMesReferencia(g.data, fechamentoDia, vencimentoDia, c) === activeMonthStr));
+			const gastosCartao = rawGastos.filter(g => g.considerar_soma !== false && g.cartao_id === c.id && (!g.data ? false : getFaturaMesReferencia(g.data, fechamentoDia, vencimentoDia, c) === activeMonthStr));
 			const estornosCartao = rawEstornos.filter(e => e.cartao_id === c.id && (!e.data ? false : getFaturaMesReferencia(e.data, fechamentoDia, vencimentoDia, c) === activeMonthStr));
 			const totalDespesasCartao = gastosCartao.reduce((sum, item) => sum + Number(item.valor || 0), 0);
 			const totalEstornosCartao = estornosCartao.reduce((sum, item) => sum + Number(item.valor || 0), 0);
@@ -588,8 +600,9 @@ export default function HomeWeb() {
 				}
 			});
 
-			const pagamentosFatura = rawFaturas.filter(p => p.cartao_id === c.id && p.mes_referencia === activeMonthStr);
-			const totalPago = pagamentosFatura.reduce((sum, item) => sum + Number(item.valor || 0), 0);
+			const totalPago = rawFaturas
+				.filter(f => f.cartao_id === c.id && String(f.data_vencimento || "").slice(0, 7) === activeMonthStr)
+				.reduce((sum, f) => sum + Math.min(Number(f.valor_total || 0), Number(f.valor_pago || 0)), 0);
 			const pendente = Math.max(0, totalFatura - totalPago);
 			const limiteDisponivel = Math.max(0, Number(c.limite || 0) - totalFatura);
 			const percentualUso = Number(c.limite || 0) > 0 ? (totalFatura / Number(c.limite)) * 100 : 0;
@@ -668,7 +681,7 @@ export default function HomeWeb() {
 				if (isCardAgreement) {
 					dividasCartaoIds.add(d.id);
 					(d.parcelas_divida || []).forEach((p: any) => {
-						if (isSameMonthYear(p.data_vencimento, targetYear, targetMonth)) {
+						if (isSameMonthYear(p.data_vencimento, targetYear, targetMonth) && p.status !== "paga") {
 							const val = Number(p.valor_esperado || p.valor || 0);
 							totalAcordo += val;
 							acordosList.push(`${d.descricao} (${p.numero_parcela || 1}/${(d.parcelas_divida || []).length}): R$ ${val.toFixed(2)}`);
@@ -680,7 +693,6 @@ export default function HomeWeb() {
 			const totalCartao = comprasLiquidas + totalAcordo;
 			if (totalCartao > 0) {
 				totalFaturas += totalCartao;
-				const diaVenc = String(vencimentoDia).padStart(2, "0");
 				const subTextParts: string[] = [];
 				if (comprasCartao.length > 0) subTextParts.push(`${comprasCartao.length} compras (R$ ${comprasLiquidas.toFixed(2)})`);
 				if (totalAcordo > 0) subTextParts.push(`Acordo: R$ ${totalAcordo.toFixed(2)}`);
@@ -690,7 +702,7 @@ export default function HomeWeb() {
 					tipo: "fatura",
 					titulo: `Fatura ${c.nome || "Cartão"}`,
 					subtitulo: subTextParts.join(" • ") || "Fatura de cartão de crédito",
-					dataVencimento: `${targetYear}-${String(targetMonth).padStart(2, '0')}-${diaVenc}`,
+					dataVencimento: diaNoMes(`${targetYear}-${String(targetMonth).padStart(2, '0')}`, vencimentoDia),
 					valor: totalCartao,
 					cor: c.cor_hex || "#8B5CF6"
 				});
@@ -721,11 +733,12 @@ export default function HomeWeb() {
 			});
 		});
 
-		// 3. MÉDIA VARIÁVEL HISTÓRICA
-		const gastosVariaveis = rawGastos.filter(g => g.metodo_pagamento !== "Crédito" && g.considerar_soma !== false);
+		// 3. MÉDIA VARIÁVEL HISTÓRICA (apenas gastos fora do cartão de crédito)
+		const gastosVariaveis = rawGastos.filter(g => !g.cartao_id && g.considerar_soma !== false);
 		const mensalVariavel: { [key: number]: number } = {};
 		gastosVariaveis.forEach(g => {
-			const m = new Date(g.data + "T12:00:00").getMonth();
+			if (!g.data) return;
+			const m = new Date(String(g.data).slice(0, 10) + "T12:00:00").getMonth();
 			mensalVariavel[m] = (mensalVariavel[m] || 0) + Number(g.valor || 0);
 		});
 		const values = Object.values(mensalVariavel);
@@ -756,19 +769,16 @@ export default function HomeWeb() {
 		const limitStr = dataLocalISO(in7Days);
 
 		rawDividas.filter(d => d.status !== "quitada" && d.vencimento_parcela >= todayStr && d.vencimento_parcela <= limitStr).forEach(d => {
-			reminders.push({ type: "divida", title: `Dívida: ${d.descricao}`, date: d.vencimento_parcela, amount: Number(d.valor_total) / Number(d.parcelas) });
+			reminders.push({ type: "divida", title: `Dívida: ${d.descricao}`, date: d.vencimento_parcela, amount: Number(d.valor_parcela || 0) });
 		});
 
 		rawFaturasNaoPagas.forEach(f => {
-			if (f.cartao) {
-				const day = String(f.cartao.dia_vencimento).padStart(2, "0");
-				const vDate = `${f.mesReferencia}-${day}`;
-				if (vDate >= todayStr && vDate <= limitStr) {
-					reminders.push({ type: "fatura", title: `Fatura: ${f.cartao.nome}`, date: vDate, amount: f.pendente });
-				}
+			const vDate = String(f.data_vencimento || "").slice(0, 10);
+			if (f.cartao && vDate && vDate >= todayStr && vDate <= limitStr) {
+				reminders.push({ type: "fatura", title: `Fatura: ${f.cartao.nome}`, date: vDate, amount: Number(f.pendente || 0) });
 			}
 		});
-		return reminders.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+		return reminders.sort((a, b) => String(a.date).localeCompare(String(b.date)));
 	}, [rawDividas, rawFaturasNaoPagas]);
 
 	const handleCobrarWhatsApp = (devedor: any) => {

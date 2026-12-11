@@ -43,7 +43,7 @@ import HistoricoDivisao from "../../components/divisao/HistoricoDivisao";
 import PagamentosParaConfirmar from "../../components/divisao/PagamentosParaConfirmar";
 import EditarLoteModal from "../../components/divisao/EditarLoteModal";
 import PagarPessoaModal from "../../components/divisao/PagarPessoaModal";
-import { compartilhadasComoTransacoes, montarPessoas, textoOrigens, type ItemPessoa } from "../../lib/divisaoPessoas";
+import { compartilhadasComoTransacoes, montarPessoas, type ItemPessoa } from "../../lib/divisaoPessoas";
 import EditarLancamentoModal from "../../components/EditarLancamentoModal";
 import PedirTelefoneModal from "../../components/PedirTelefoneModal";
 import CriarGrupoModal from "../../components/CriarGrupoModal";

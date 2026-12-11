@@ -422,6 +422,7 @@ export const financeService = {
                 categoria_id,
                 metodo_pagamento: "Crédito",
                 cartao_id,
+                observacao,
                 parcelas: String(numParcelas),
                 parcela_atual: 1,
               });
@@ -844,16 +845,16 @@ export const financeService = {
     if (!existingTx && numParcelas > 1) {
       // Tolerância de centavos: a fatura real pode diferir da parcela estimada (ex.: 63,60 × 63,63)
       const tolerancia = Math.max(0.1, valorDestaParcela * 0.02);
-      const { data: pendingParcTxs } = await supabase
+      let pendingQuery = supabase
         .from("transacoes")
         .select("*")
         .eq("usuario_id", usuario_id)
-        .eq("cartao_id", isCredito ? form.cartao_id : null)
         .gte("valor", Math.round((valorDestaParcela - tolerancia) * 100) / 100)
         .lte("valor", Math.round((valorDestaParcela + tolerancia) * 100) / 100)
         .ilike("descricao", `%${descricaoLimpa}%`)
-        .ilike("descricao", `%${currentParcelaInput}/${numParcelas}%`)
-        .limit(20);
+        .ilike("descricao", `%${currentParcelaInput}/${numParcelas}%`);
+      pendingQuery = isCredito ? pendingQuery.eq("cartao_id", form.cartao_id) : pendingQuery.is("cartao_id", null);
+      const { data: pendingParcTxs } = await pendingQuery.limit(20);
       // "1/12" também casa com "11/12" no ilike: confere o número da parcela de verdade
       const pendingParcTx = (pendingParcTxs || []).find((t: any) => ehAParcela(t.descricao, currentParcelaInput, numParcelas));
 
@@ -960,14 +961,15 @@ export const financeService = {
 
           if (!isCurrent) {
             // Verifica se já existe transação criada para esta parcela (inclusive em caso de antecipação)
-            const { data: existingOtherTx } = await supabase
+            let otherQuery = supabase
               .from("transacoes")
               .select("*")
               .eq("usuario_id", usuario_id)
-              .eq("cartao_id", isCredito ? form.cartao_id : null)
               .eq("valor", valorDaParcela(i))
               .ilike("descricao", `%${descricaoLimpa}%`)
-              .ilike("descricao", `%${i}/${numParcelas}%`)
+              .ilike("descricao", `%${i}/${numParcelas}%`);
+            otherQuery = isCredito ? otherQuery.eq("cartao_id", form.cartao_id) : otherQuery.is("cartao_id", null);
+            const { data: existingOtherTx } = await otherQuery
               .limit(20)
               .then((r) => ({ data: (r.data || []).find((t: any) => ehAParcela(t.descricao, i, numParcelas)) || null }));
 
@@ -1142,7 +1144,7 @@ export const financeService = {
         this.getInvestimentos(usuario_id).catch(() => []),
         supabase.from("metas").select("id, metas_depositos(valor)").eq("usuario_id", usuario_id),
         this.getDividas(usuario_id).catch(() => []),
-        supabase.from("faturas").select("valor_total, valor_pago, status").eq("usuario_id", usuario_id).neq("status", "paga")
+        supabase.from("faturas").select("id, valor_total, valor_pago, status").eq("usuario_id", usuario_id).neq("status", "paga")
       ]);
 
       // 1. Saldo em contas bancárias (caixa líquido)
@@ -1170,9 +1172,22 @@ export const financeService = {
         });
       }
 
-      // 5. Passivos (dívidas ativas e faturas em aberto)
-      const totalDividas = (dividas || []).reduce((acc: number, d: any) => acc + Number(d.valor_atual || 0), 0);
+      // 5. Passivos (dívidas ativas e faturas em aberto, sem duplicar faturas renegociadas)
+      const faturasRenegociadas = new Set(
+        (dividas || []).map((d: any) => d.fatura_origem_id).filter(Boolean)
+      );
+      const totalDividas = (dividas || []).reduce((acc: number, d: any) => {
+        if (d.status === "quitada") return acc;
+        const parcelas = d.parcelas_divida || [];
+        if (parcelas.length > 0) {
+          const pendentes = parcelas.filter((p: any) => p.status !== "paga");
+          const saldo = pendentes.reduce((s: number, p: any) => s + Number(p.valor_esperado || 0), 0);
+          return acc + saldo;
+        }
+        return acc + Number(d.valor_atual || 0);
+      }, 0);
       const totalFaturasPendentes = (faturas.data || []).reduce((acc: number, f: any) => {
+        if (f.status === "paga" || f.status === "renegociada" || faturasRenegociadas.has(f.id)) return acc;
         const pendente = Math.max(0, Number(f.valor_total || 0) - Number(f.valor_pago || 0));
         return acc + pendente;
       }, 0);
@@ -2036,15 +2051,10 @@ export const financeService = {
 
     if (tipo_pagamento === 'quitacao') {
       await supabase.from("parcelas_divida").update({ status: 'paga' }).eq("divida_id", divida_id);
-      await supabase.from("dividas").update({ status: 'quitada' }).eq("id", divida_id);
+      await supabase.from("dividas").update({ status: 'quitada', valor_atual: 0 }).eq("id", divida_id);
     } else {
-      // 5. Verificar se todas as parcelas foram pagas para quitar a dívida
-      const { data: parcelas } = await supabase.from("parcelas_divida").select("status").eq("divida_id", divida_id);
-      const todasPagas = parcelas && parcelas.length > 0 && parcelas.every(p => p.status === 'paga');
-      
-      if (todasPagas) {
-          await supabase.from("dividas").update({ status: 'quitada' }).eq("id", divida_id);
-      }
+      // 5. Recalcular saldo restante e quitar automaticamente se todas as parcelas foram pagas
+      await this.recalcularDivida(divida_id);
     }
 
     return tx;
@@ -2236,10 +2246,8 @@ export const financeService = {
       .eq("status", "pendente");
     if (error) throw error;
 
-    // Recalcular status da dívida
-    const { data: parcelas } = await supabase.from("parcelas_divida").select("status").eq("divida_id", divida_id);
-    const todasPagas = parcelas && parcelas.length > 0 && parcelas.every(p => p.status === 'paga');
-    await supabase.from("dividas").update({ status: todasPagas ? 'quitada' : 'ativa' }).eq("id", divida_id);
+    // Recalcular saldo restante e status da dívida
+    await this.recalcularDivida(divida_id);
   },
 
   async sincronizarGastosParcelasPagas(usuario_id: string, divida_id: string, conta_id?: string) {

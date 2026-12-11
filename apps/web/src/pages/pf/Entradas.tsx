@@ -100,7 +100,7 @@ export default function EntradasWeb() {
 	const uniqueCategorias = useMemo(() => {
 		const cats = new Set<string>();
 		data.forEach(item => {
-			const nomeCat = item.categorias?.nome || item.categoria || "Salário";
+			const nomeCat = item.categorias?.nome || item.categoria || "Sem Categoria";
 			if (nomeCat) cats.add(nomeCat);
 		});
 		return Array.from(cats).sort((a, b) => a.localeCompare(b));
@@ -184,7 +184,7 @@ export default function EntradasWeb() {
 	const porCategoria = useMemo(() => {
 		const mapa = new Map<string, number>();
 		for (const item of filtrados.filter(contaNoTotal)) {
-			const nome = item.categorias?.nome || (item.tipo === "ESTORNO" ? "Estorno / Crédito" : item.categoria || "Outros");
+			const nome = item.categorias?.nome || (item.tipo === "ESTORNO" ? "Estorno / Crédito" : item.categoria || "Sem Categoria");
 			const valor = Number(item.valor || 0) * (item.tipo === "ESTORNO" ? -1 : 1);
 			mapa.set(nome, (mapa.get(nome) || 0) + valor);
 		}
@@ -469,7 +469,7 @@ export default function EntradasWeb() {
 								<tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
 									{itensExibidos.map((item) => {
 										const isRecebido = item.status === "confirmada" || !item.status;
-										const nomeCat = item.categorias?.nome || item.categoria || "Salário";
+										const nomeCat = item.categorias?.nome || item.categoria || "Sem Categoria";
 										const corCat = item.categorias?.cor_hex || "#10b981";
 										const formattedDate = item.data ? item.data.split('T')[0].split('-').reverse().join('/') : '-';
 

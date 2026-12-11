@@ -2133,7 +2133,9 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 
 				if (contaDoc && outra) {
 					const doOutroLado = await pernasDeTransferencia(outra, entrou ? "SAIDA" : "ENTRADA", item.data);
+					let completouEsta = false;
 					for (const m of doOutroLado) {
+						if (Math.abs(Math.abs(Number(m.valor || 0)) - Math.abs(Number(item.valor || 0))) >= 0.01) continue;
 						// a transação do outro lado ainda não tem a perna desta conta?
 						const { data: pernas } = await supabase.from("movimentacoes").select("conta_id").eq("transacao_id", m.transacao_id);
 						if ((pernas || []).some((x: any) => x.conta_id === contaDoc)) continue;
@@ -2148,9 +2150,10 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 						}]);
 						completadas++;
 						importados++;
+						completouEsta = true;
 						break;
 					}
-					if (completadas && doOutroLado.length) continue;
+					if (completouEsta) continue;
 				}
 
 				// Saiu da conta da EMPRESA para você e a conta pessoal já tem essa entrada (extrato pessoal
