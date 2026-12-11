@@ -11,6 +11,7 @@ import { motion } from "framer-motion";
 import { useSearchParams } from "react-router-dom";
 import {
 	ChevronLeft,
+	Check,
 	Download,
 	Users,
 	CheckCircle2,
@@ -32,7 +33,6 @@ import toast from "react-hot-toast";
 import AddContatoWeb from "../../components/AddContatoWeb";
 import AddSplitDespesaModal from "../../components/AddSplitDespesaModal";
 import ConviteAmigoModal from "../../components/ConviteAmigoModal";
-import CompartilhadoComigo from "../../components/CompartilhadoComigo";
 import ChatAcordosIaModal from "../../components/ChatAcordosIaModal";
 import ReceberPagamentoModal from "../../components/ReceberPagamentoModal";
 import ListaPorData from "../../components/ListaPorData";
@@ -43,11 +43,11 @@ import HistoricoDivisao from "../../components/divisao/HistoricoDivisao";
 import PagamentosParaConfirmar from "../../components/divisao/PagamentosParaConfirmar";
 import EditarLoteModal from "../../components/divisao/EditarLoteModal";
 import PagarPessoaModal from "../../components/divisao/PagarPessoaModal";
-import { montarPessoas, textoOrigens } from "../../lib/divisaoPessoas";
+import { compartilhadasComoTransacoes, montarPessoas, textoOrigens, type ItemPessoa } from "../../lib/divisaoPessoas";
 import EditarLancamentoModal from "../../components/EditarLancamentoModal";
 import PedirTelefoneModal from "../../components/PedirTelefoneModal";
 import CriarGrupoModal from "../../components/CriarGrupoModal";
-import { conviteService, telefoneWhatsApp } from "../../../../../packages/services/convite.service";
+import { conviteService, telefoneWhatsApp, type DespesaCompartilhadaComigo } from "../../../../../packages/services/convite.service";
 import { exportarExcelGrupo, exportarExcelPessoa } from "../../lib/relatorioDivisao";
 import { hojeISO } from "../../../../../packages/utils/datas";
 import { assinaturasService } from "../../../../../packages/services/assinaturas.service";
@@ -66,6 +66,8 @@ export default function Devedores() {
 	const [todasDespesasSplit, setTodasDespesasSplit] = useState<any[]>([]);
 	// Lançamentos dos outros membros nos grupos (somente leitura)
 	const [despesasOutrosMembros, setDespesasOutrosMembros] = useState<any[]>([]);
+	// Despesas que outras pessoas dividiram comigo (unificadas em Pessoas, Resumo e Histórico)
+	const [compartilhadas, setCompartilhadas] = useState<DespesaCompartilhadaComigo[]>([]);
 	const [usuariosComConta, setUsuariosComConta] = useState<Set<string>>(
 		new Set(),
 	);
@@ -105,8 +107,8 @@ export default function Devedores() {
 	// Edição em lote (ex.: todas as compras de um vencimento)
 	const [loteEdicao, setLoteEdicao] = useState<{ itens: any[]; titulo: string } | null>(null);
 	// confirmandoAvisoId: o recebimento confirma um "Paguei" avisado pela outra pessoa
-	// "Paguei R$ X a fulano": um valor espalhado pelos itens que você deve
-	const [pagandoPessoa, setPagandoPessoa] = useState(false);
+	// "Paguei R$ X a fulano": um valor espalhado pelos itens que você deve (próprios ou compartilhados)
+	const [pagandoPessoa, setPagandoPessoa] = useState<{ contato: { id: string; nome: string }; itens: ItemPessoa[] } | null>(null);
 	const [receberDe, setReceberDe] = useState<{ contato: { id: string; nome: string }; itemIds?: string[]; valorSugerido?: number; confirmandoAvisoId?: string } | null>(null);
 	const [initialGrupoIdForSplit, setInitialGrupoIdForSplit] = useState<
 		string | null
@@ -141,7 +143,7 @@ export default function Devedores() {
 			});
 			if (novosDoMes.length) notificacoesService.avisarDivisaoVinculados(novosDoMes);
 
-			const [devedoresData, contatosRes, transacoesRes, gruposRes, outrosMembrosRes] =
+			const [devedoresData, contatosRes, transacoesRes, gruposRes, outrosMembrosRes, compartilhadasRes] =
 				await Promise.all([
 					financeService.getDevedores(user.id),
 					supabase
@@ -166,10 +168,12 @@ export default function Devedores() {
 					}),
 					despesasCompartilhadasService.getGrupos(user.id),
 					despesasCompartilhadasService.getDespesasDeOutrosMembros(),
+					conviteService.compartilhadasComigo(),
 				]);
 
 			setDevedores(devedoresData || []);
 			setDespesasOutrosMembros(outrosMembrosRes || []);
+			setCompartilhadas(compartilhadasRes || []);
 			
 			// Remove e-mails dummy @example.com e @exemplo.com dos contatos
 			const contatosRaw = contatosRes.data || [];
@@ -799,8 +803,36 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 	}, [grupos, todasDespesasSplit, despesasOutrosMembros]);
 	const abatidoDe = (id: string) => abatimentos.get(id)?.valor || 0;
 
-	// Uma pessoa = um saldo (o que ela te deve menos o que você deve a ela)
-	const pessoas = useMemo(() => montarPessoas(devedores, credores, abatimentos), [devedores, credores, abatimentos]);
+	// Uma pessoa = um saldo (o que ela te deve menos o que você deve a ela),
+	// incluindo despesas que outras pessoas lançaram com você para que todos tenham a mesma visualização.
+	const pessoas = useMemo(
+		() => montarPessoas(devedores, credores, abatimentos, compartilhadas, contatos),
+		[devedores, credores, abatimentos, compartilhadas, contatos],
+	);
+	const todasTransacoesUnificadas = useMemo(() => {
+		const ids = new Set(todasDespesasSplit.map((t) => t.id));
+		const extras = compartilhadasComoTransacoes(compartilhadas, contatos).filter((t) => !ids.has(t.id));
+		return [...todasDespesasSplit, ...extras];
+	}, [todasDespesasSplit, compartilhadas, contatos]);
+
+	const handleResponderOpcional = async (transacaoId: string, descricao: string, valor: number, aceitar: boolean) => {
+		const fmtVal = valor.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+		if (!aceitar && !window.confirm(`Recusar a cobrança "${descricao}" (${fmtVal})?`)) return;
+		const r = await conviteService.responderCobranca(transacaoId, aceitar);
+		if (!r.ok) {
+			toast.error(r.motivo === "ja_quitado" ? "Essa cobrança já foi quitada." : "Não foi possível responder agora.");
+			return;
+		}
+		const seguintes = Number(r.parcelas_seguintes) || 0;
+		toast.success(
+			!aceitar
+				? "Cobrança recusada."
+				: seguintes > 0
+					? `Cobrança aceita — e as próximas ${seguintes} parcela(s) também.`
+					: "Cobrança aceita.",
+		);
+		loadAllData();
+	};
 	const pessoasFiltradas = useMemo(() => {
 		const q = termoBusca.trim().toLowerCase();
 		if (!q) return pessoas;
@@ -837,7 +869,6 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 					loadAllData();
 				}}
 			/>
-			<CompartilhadoComigo abatimentos={abatimentos} />
 			{/* TOPO */}
 			<div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
 				<div>
@@ -874,7 +905,7 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 			</div>
 
 			<ResumoDivisao
-				transacoes={todasDespesasSplit}
+				transacoes={todasTransacoesUnificadas}
 				totalReceber={totalTeDevem}
 				totalPagar={totalVoceDeve}
 				proximo={proximoGeral}
@@ -942,26 +973,65 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 			) : pessoaAberta ? (
 				<DetalhePessoa
 					pessoa={pessoaAberta}
-					temConta={contatoTemConta(pessoaAberta?.contato)}
-					situacaoConvite={conviteService.textoSituacao(pessoaAberta.contato, contatoTemConta(pessoaAberta.contato))}
-					convitePendente={conviteService.situacao(pessoaAberta.contato, contatoTemConta(pessoaAberta.contato)) === "pendente"}
+					temConta={Boolean(pessoaAberta?.contato?.compartilhado) || contatoTemConta(pessoaAberta?.contato)}
+					situacaoConvite={
+						pessoaAberta?.contato?.compartilhado
+							? "conta ativa no app"
+							: conviteService.textoSituacao(pessoaAberta.contato, contatoTemConta(pessoaAberta.contato))
+					}
+					convitePendente={
+						!pessoaAberta?.contato?.compartilhado &&
+						conviteService.situacao(pessoaAberta.contato, contatoTemConta(pessoaAberta.contato)) === "pendente"
+					}
 					onClose={() => setPessoaAbertaId(null)}
 					onReceber={(itemIds, valor) =>
 						setReceberDe({ contato: { id: pessoaAberta.contato.id, nome: pessoaAberta.contato.nome }, itemIds, valorSugerido: valor })
 					}
-					onPagar={(item) => handleOpenPaymentModal(item.raw)}
-					onPagarVarios={() => setPagandoPessoa(true)}
+					onPagar={(item) => {
+						if (item.compartilhado) {
+							setPagandoPessoa({
+								contato: { id: pessoaAberta.contato.id, nome: pessoaAberta.contato.nome },
+								itens: [item],
+							});
+						} else {
+							handleOpenPaymentModal(item.raw);
+						}
+					}}
+					onPagarVarios={(itens) =>
+						setPagandoPessoa({
+							contato: { id: pessoaAberta.contato.id, nome: pessoaAberta.contato.nome },
+							itens: itens || pessoaAberta.itens.filter((i) => i.direcao === "PAGAR" && !i.quitado && !i.recusado),
+						})
+					}
 					onEditar={(id) => setEditandoId(id)}
 					onDesfazer={(id) => handleDesfazerPagamento(id)}
 					onAlternarOpcional={(item) => handleAlternarOpcional(item.raw, !item.opcional)}
+					onResponderOpcional={(item, aceitar) => handleResponderOpcional(item.id, item.descricao, item.valor, aceitar)}
 					onCobrar={() => pessoaAberta?.devedor && handleCobrarWhatsApp(pessoaAberta.devedor)}
-					onExcel={() =>
+					onExcel={() => {
+						const comoLanc = (i: ItemPessoa) =>
+							i.compartilhado
+								? {
+										data: i.data,
+										valor: i.valor,
+										descricao: i.descricao,
+										terceiro_pago: i.quitado,
+										quitado: i.quitado,
+										observacao: JSON.stringify({
+											valor_pago: i.pago || 0,
+											opcional: i.opcional,
+											resposta_cobranca: i.resposta || undefined,
+											parcela: i.raw?.parcela || undefined,
+											total_parcelas: i.raw?.total_parcelas || undefined,
+										}),
+									}
+								: i.raw;
 						exportarExcelPessoa({
 							nome: pessoaAberta.contato.nome,
-							itens: pessoaAberta.devedor?.itens || [],
-							itensPagar: pessoaAberta.itens.filter((i) => i.direcao === "PAGAR").map((i) => i.raw),
-						}).catch(() => toast.error("Não foi possível gerar a planilha."))
-					}
+							itens: pessoaAberta.itens.filter((i) => i.direcao === "RECEBER").map(comoLanc),
+							itensPagar: pessoaAberta.itens.filter((i) => i.direcao === "PAGAR").map(comoLanc),
+						}).catch(() => toast.error("Não foi possível gerar a planilha."));
+					}}
 					onConvidar={() => handleConvidarContato(pessoaAberta.contato)}
 					extra={
 						pessoaAberta?.devedor
@@ -1060,6 +1130,71 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 										</div>
 
 										<div className="flex flex-wrap items-center gap-2">
+											{(() => {
+												const pagaveisGrupo: ItemPessoa[] = despesasDoGrupoSelecionado
+													.filter((d) => {
+														if (d.terceiro_pago) return false;
+														const m = getPaymentInfo(d.observacao) || {};
+														const deOutro = Boolean(d.de_outro_membro);
+														const pagador = membros.find((mb) => mb.id === m.pago_por_id);
+														const vocePagou = Boolean(pagador?.is_user || (!deOutro && m.voce_pagou));
+														if (vocePagou) return false;
+														if (m.resposta_cobranca === "recusada") return false;
+														if (m.opcional && m.resposta_cobranca !== "aceita") return false;
+														if (deOutro && m.pagamento_informado) return false;
+														const abertoB = Math.max(0, Number(d.valor) - (Number(m.valor_pago) || 0));
+														const rest = Math.max(0, Math.round((abertoB - abatidoDe(d.id)) * 100) / 100);
+														return rest > 0.009;
+													})
+													.map((d) => {
+														const m = getPaymentInfo(d.observacao) || {};
+														const deOutro = Boolean(d.de_outro_membro);
+														const abertoB = Math.max(0, Number(d.valor) - (Number(m.valor_pago) || 0));
+														const abt = Math.min(abertoB, abatidoDe(d.id));
+														const rest = Math.max(0, Math.round((abertoB - abt) * 100) / 100);
+														const titulo = String(m.descricao_original || d.descricao || "")
+															.replace(new RegExp(`\\s*\\[${grupoSelecionado.nome.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]\\s*$`), "")
+															.trim();
+														return {
+															id: d.id,
+															data: d.data,
+															descricao: titulo,
+															valor: Number(d.valor) || 0,
+															pago: Number(m.valor_pago) || 0,
+															aberto: rest,
+															quitado: false,
+															direcao: "PAGAR" as const,
+															opcional: Boolean(m.opcional),
+															resposta: m.resposta_cobranca || null,
+															recusado: false,
+															compensado: false,
+															abatido: abt,
+															abatidoDe: abatimentos.get(d.id)?.origens || [],
+															grupo: grupoSelecionado.nome,
+															compartilhado: deOutro,
+															pagamentoInformado: m.pagamento_informado || null,
+															raw: d,
+														};
+													});
+												if (pagaveisGrupo.length === 0) return null;
+												const credorPrincipal =
+													analiseDoGrupo?.simplificacao.find((s) => membros.find((mb) => mb.id === s.devedorId)?.is_user)?.credorNome ||
+													grupoSelecionado.dono_nome ||
+													membros.find((mb) => !mb.is_user)?.nome ||
+													"outra pessoa";
+												return (
+													<button
+														onClick={() =>
+															setPagandoPessoa({
+																contato: { id: `grupo:${grupoSelecionado.id}`, nome: credorPrincipal },
+																itens: pagaveisGrupo,
+															})
+														}
+														className="px-4 py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-2xl font-black text-xs shadow-md shadow-rose-600/20 transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap">
+														<Send size={15} /> Paguei
+													</button>
+												);
+											})()}
 											<button
 												onClick={() => {
 													setInitialGrupoIdForSplit(grupoSelecionado.id);
@@ -1558,7 +1693,34 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 											};
 										}}
 										acao={(listaCompleta: any[]) => {
-											// Só os seus lançamentos podem ser editados ou quitados por você
+											const comoItemPagarOutro = (d: any): ItemPessoa => {
+												const ii = info(d);
+												const abertoB = abertoDe(d);
+												const abt = Math.min(abertoB, abatidoDe(d.id));
+												const rest = Math.max(0, Math.round((abertoB - abt) * 100) / 100);
+												return {
+													id: d.id,
+													data: d.data,
+													descricao: ii.titulo,
+													valor: Number(d.valor) || 0,
+													pago: Number(ii.meta.valor_pago) || 0,
+													aberto: rest,
+													quitado: Boolean(d.terceiro_pago),
+													direcao: "PAGAR",
+													opcional: Boolean(ii.meta.opcional),
+													resposta: ii.meta.resposta_cobranca || null,
+													recusado: ii.meta.resposta_cobranca === "recusada",
+													compensado: false,
+													abatido: abt,
+													abatidoDe: abatimentos.get(d.id)?.origens || [],
+													grupo: grupoSelecionado.nome,
+													compartilhado: true,
+													pagamentoInformado: ii.meta.pagamento_informado || null,
+													raw: d,
+												};
+											};
+
+											// Só os seus lançamentos podem ser editados ou quitados diretamente como recebimento
 											const lista = listaCompleta.filter((d) => !d.de_outro_membro);
 											const abertos = lista.filter((d) => !d.terceiro_pago && !quitadoPorAbatimento(d));
 											const editar =
@@ -1571,30 +1733,67 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 														<Pencil size={14} />
 													</button>
 												) : null;
-											if (abertos.length === 0) return editar;
-											const contatoId = abertos[0].contato_id;
-											const mesmoContato = abertos.every((d) => d.terceiro && d.contato_id && d.contato_id === contatoId);
-											const contato = contatos.find((c) => c.id === contatoId);
-											if (!mesmoContato || !contato) return editar; // dívidas mistas: pagar item a item
-											const aberto = abertos.reduce(
-												(s, d) => s + Math.max(0, abertoDe(d) - abatidoDe(d.id)),
-												0,
-											);
-											if (aberto <= 0.009) return editar;
+
+											// Itens lançados por outro membro que VOCÊ deve nesse mês: permite avisar "Paguei" em lote
+											const outrosPagaveis = listaCompleta.filter((d) => {
+												if (!d.de_outro_membro || d.terceiro_pago || quitadoPorAbatimento(d)) return false;
+												const ii = info(d);
+												if (ii.quemPagou === "você") return false;
+												if (ii.meta.resposta_cobranca === "recusada") return false;
+												if (ii.meta.opcional && ii.meta.resposta_cobranca !== "aceita") return false;
+												if (ii.meta.pagamento_informado) return false;
+												return Math.max(0, abertoDe(d) - abatidoDe(d.id)) > 0.009;
+											});
+
+											let botaoReceber = null;
+											if (abertos.length > 0) {
+												const contatoId = abertos[0].contato_id;
+												const mesmoContato = abertos.every((d) => d.terceiro && d.contato_id && d.contato_id === contatoId);
+												const contato = contatos.find((c) => c.id === contatoId);
+												const aberto = abertos.reduce(
+													(s, d) => s + Math.max(0, abertoDe(d) - abatidoDe(d.id)),
+													0,
+												);
+												if (mesmoContato && contato && aberto > 0.009) {
+													botaoReceber = (
+														<button
+															onClick={() =>
+																setReceberDe({
+																	contato: { id: contato.id, nome: contato.nome },
+																	itemIds: abertos.map((d) => d.id),
+																	valorSugerido: Math.round(aberto * 100) / 100,
+																})
+															}
+															className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap">
+															Registrar pagamento
+														</button>
+													);
+												}
+											}
+
+											let botaoPagarOutros = null;
+											if (outrosPagaveis.length > 0) {
+												const nomeCredor = info(outrosPagaveis[0]).quemPagou || grupoSelecionado.dono_nome || "outra pessoa";
+												botaoPagarOutros = (
+													<button
+														onClick={() =>
+															setPagandoPessoa({
+																contato: { id: `grupo:${grupoSelecionado.id}`, nome: nomeCredor },
+																itens: outrosPagaveis.map(comoItemPagarOutro),
+															})
+														}
+														className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap">
+														Paguei o mês
+													</button>
+												);
+											}
+
+											if (!editar && !botaoReceber && !botaoPagarOutros) return null;
 											return (
 												<span className="flex items-center gap-2">
 													{editar}
-													<button
-														onClick={() =>
-															setReceberDe({
-																contato: { id: contato.id, nome: contato.nome },
-																itemIds: abertos.map((d) => d.id),
-																valorSugerido: Math.round(aberto * 100) / 100,
-															})
-														}
-														className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap">
-														Registrar pagamento
-													</button>
+													{botaoPagarOutros}
+													{botaoReceber}
 												</span>
 											);
 										}}
@@ -1734,11 +1933,66 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 													{/* Coluna 4: Ações alinhadas */}
 													<div className="flex items-center justify-end gap-2 shrink-0">
 														{i.deOutro ? (
-															quitadoPorAbatimento(d) ? seloAbatido : d.terceiro_pago && (
+															quitadoPorAbatimento(d) ? (
+																seloAbatido
+															) : d.terceiro_pago ? (
 																<span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
 																	Quitado
 																</span>
-															)
+															) : i.meta.resposta_cobranca === "recusada" ? (
+																<span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+																	Recusada
+																</span>
+															) : !vocePagou && i.meta.opcional && !i.meta.resposta_cobranca ? (
+																<span className="flex items-center gap-1.5">
+																	<button
+																		onClick={() => handleResponderOpcional(d.id, i.titulo, Number(d.valor) || 0, true)}
+																		className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer">
+																		<Check size={12} /> Aceitar
+																	</button>
+																	<button
+																		onClick={() => handleResponderOpcional(d.id, i.titulo, Number(d.valor) || 0, false)}
+																		className="px-2.5 py-1.5 rounded-xl border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold flex items-center gap-1 cursor-pointer">
+																		<X size={12} /> Recusar
+																	</button>
+																</span>
+															) : !vocePagou && i.meta.pagamento_informado ? (
+																<span className="px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[10.5px] font-bold whitespace-nowrap">
+																	⏳ Aguardando confirmação
+																</span>
+															) : !vocePagou && valorRestante > 0.009 ? (
+																<button
+																	onClick={() =>
+																		setPagandoPessoa({
+																			contato: { id: `grupo:${grupoSelecionado.id}`, nome: i.quemPagou || grupoSelecionado.dono_nome || "outra pessoa" },
+																			itens: [
+																				{
+																					id: d.id,
+																					data: d.data,
+																					descricao: i.titulo,
+																					valor: Number(d.valor) || 0,
+																					pago: Number(i.meta.valor_pago) || 0,
+																					aberto: valorRestante,
+																					quitado: false,
+																					direcao: "PAGAR",
+																					opcional: Boolean(i.meta.opcional),
+																					resposta: i.meta.resposta_cobranca || null,
+																					recusado: false,
+																					compensado: false,
+																					abatido: valorAbatido,
+																					abatidoDe: origens,
+																					grupo: grupoSelecionado.nome,
+																					compartilhado: true,
+																					pagamentoInformado: null,
+																					raw: d,
+																				},
+																			],
+																		})
+																	}
+																	className="px-3 py-1.5 bg-rose-500 hover:bg-rose-600 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap">
+																	Paguei
+																</button>
+															) : null
 														) : (
 															<>
 																<button
@@ -1870,7 +2124,7 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 				<PessoasDivisao pessoas={pessoasFiltradas} onAbrir={(p) => setPessoaAbertaId(p.contato.id)} />
 			) : activeTab === "atividades" ? (
 				<HistoricoDivisao
-					transacoes={todasDespesasSplit}
+					transacoes={todasTransacoesUnificadas}
 					contatos={contatos}
 					onEditar={(id) => setEditandoId(id)}
 					onAbrirPessoa={(id) => setPessoaAbertaId(id)}
@@ -2060,14 +2314,14 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 			)}
 
 			{/* 6. Modal de Pagamento / Settle Up */}
-			{pagandoPessoa && pessoaAberta && userId && (
+			{pagandoPessoa && userId && (
 				<PagarPessoaModal
 					userId={userId}
-					contato={{ id: pessoaAberta.contato.id, nome: pessoaAberta.contato.nome }}
-					itens={pessoaAberta.itens.filter((i) => i.direcao === "PAGAR" && !i.quitado && !i.recusado)}
-					onClose={() => setPagandoPessoa(false)}
+					contato={pagandoPessoa.contato}
+					itens={pagandoPessoa.itens}
+					onClose={() => setPagandoPessoa(null)}
 					onSalvo={() => {
-						setPagandoPessoa(false);
+						setPagandoPessoa(null);
 						loadAllData();
 					}}
 				/>

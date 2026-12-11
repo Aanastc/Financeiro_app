@@ -25,6 +25,7 @@ import ChatAcordosIaModal from "./components/ChatAcordosIaModal";
 import CriarGrupoModal from "./components/CriarGrupoModal";
 import { despesasCompartilhadasService } from "../../../packages/services/despesas-compartilhadas.service";
 import type { Grupo } from "../../../packages/services/despesas-compartilhadas.service";
+import { conviteService, type DespesaCompartilhadaComigo } from "../../../packages/services/convite.service";
 import { getFaturaMesReferencia } from "../../../packages/utils/cartao.utils";
 import CategoryBreakdown from "./components/CategoryBreakdown";
 import EmpresaPage from "./pages/pj/Empresa";
@@ -83,6 +84,7 @@ export default function HomeWeb() {
 	const [contatos, setContatos] = useState<any[]>([]);
 	const [credores, setCredores] = useState<any[]>([]);
 	const [grupos, setGrupos] = useState<Grupo[]>([]);
+	const [compartilhadas, setCompartilhadas] = useState<DespesaCompartilhadaComigo[]>([]);
 
 	useEffect(() => { setIsClient(true); }, []);
 	
@@ -159,7 +161,7 @@ export default function HomeWeb() {
 
 		try {
 			const [
-				saldoAtual, resTransacoes, resInv, resDiv, resDevedores, resCartoes, resLastTransacao, resCountTransacoes, resContas, resContatos, resTransacoesCredores, resGrupos
+				saldoAtual, resTransacoes, resInv, resDiv, resDevedores, resCartoes, resLastTransacao, resCountTransacoes, resContas, resContatos, resTransacoesCredores, resGrupos, resCompartilhadas
 			] = await Promise.all([
 				financeService.getGlobalBalance(user.id).catch(() => 0),
 				supabase.from("transacoes").select("*, categorias(nome), contas_bancarias(nome, tipo)").eq("usuario_id", user.id).gte("data", startOfYear).lte("data", endOfYear),
@@ -175,7 +177,8 @@ export default function HomeWeb() {
 					.select("id, descricao, data, valor, terceiro_pago, observacao, cartao_id, conta_id, cartoes(nome), contas_bancarias(nome)")
 					.eq("usuario_id", user.id)
 					.ilike("observacao", "%parceria_credor_id%"),
-				despesasCompartilhadasService.getGrupos(user.id).catch(() => [])
+				despesasCompartilhadasService.getGrupos(user.id).catch(() => []),
+				conviteService.compartilhadasComigo().catch(() => [])
 			]);
 
 			// O que é da empresa (contas, cartões, lançamentos, caixinhas) fica fora da visão pessoal
@@ -205,6 +208,7 @@ export default function HomeWeb() {
 
 			setContatos(contatosList);
 			setGrupos(resGrupos || []);
+			setCompartilhadas(resCompartilhadas || []);
 
 			// Processamento de Credores (quem o usuário deve em despesas divididas)
 			const txsCredores = resTransacoesCredores?.data || [];
@@ -776,12 +780,20 @@ export default function HomeWeb() {
 	};
 
 	const totalAReceberSplit = useMemo(() => {
-		return devedores.reduce((acc, d) => acc + (Number(d.total_devido) > 0 ? Number(d.total_devido) : 0), 0);
-	}, [devedores]);
+		const proprio = devedores.reduce((acc, d) => acc + (Number(d.total_devido) > 0 ? Number(d.total_devido) : 0), 0);
+		const comp = compartilhadas
+			.filter((i) => i.direcao === "TE_DEVEM" && !i.quitado && i.resposta !== "recusada")
+			.reduce((acc, i) => acc + Math.max(0, Number(i.valor) - Number(i.valor_pago || 0)), 0);
+		return proprio + comp;
+	}, [devedores, compartilhadas]);
 
 	const totalAPagarSplit = useMemo(() => {
-		return credores.reduce((acc, c) => acc + (Number(c.total_devido) > 0 ? Number(c.total_devido) : 0), 0);
-	}, [credores]);
+		const proprio = credores.reduce((acc, c) => acc + (Number(c.total_devido) > 0 ? Number(c.total_devido) : 0), 0);
+		const comp = compartilhadas
+			.filter((i) => i.direcao === "VOCE_DEVE" && !i.quitado && i.resposta !== "recusada")
+			.reduce((acc, i) => acc + Math.max(0, Number(i.valor) - Number(i.valor_pago || 0)), 0);
+		return proprio + comp;
+	}, [credores, compartilhadas]);
 
 	const saldoLiquidoSplit = totalAReceberSplit - totalAPagarSplit;
 

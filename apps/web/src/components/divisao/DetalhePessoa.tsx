@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
 	ArrowDownLeft,
 	ArrowUpRight,
+	Check,
 	ChevronDown,
 	ChevronLeft,
 	Download,
@@ -10,6 +11,7 @@ import {
 	Pencil,
 	Send,
 	Undo2,
+	X,
 } from "lucide-react";
 import ListaPorData from "../ListaPorData";
 import { type ItemPessoa, type PessoaSaldo } from "../../lib/divisaoPessoas";
@@ -27,11 +29,13 @@ interface Props {
 	onClose: () => void;
 	onReceber: (itemIds?: string[], valor?: number) => void;
 	onPagar: (item: ItemPessoa) => void;
-	/** "Paguei R$ X": um valor que quita vários itens do que você deve */
-	onPagarVarios?: () => void;
+	/** "Paguei R$ X": um valor que quita vários itens do que você deve (opcionalmente filtrado por mês) */
+	onPagarVarios?: (itens?: ItemPessoa[]) => void;
 	onEditar: (id: string) => void;
 	onDesfazer: (id: string) => void;
 	onAlternarOpcional: (item: ItemPessoa) => void;
+	/** Aceitar ou recusar uma cobrança opcional feita a você */
+	onResponderOpcional?: (item: ItemPessoa, aceitar: boolean) => void;
 	onCobrar: () => void;
 	onExcel: () => void;
 	onConvidar: () => void;
@@ -55,6 +59,7 @@ export default function DetalhePessoa({
 	onEditar,
 	onDesfazer,
 	onAlternarOpcional,
+	onResponderOpcional,
 	onCobrar,
 	onExcel,
 	onConvidar,
@@ -76,6 +81,15 @@ export default function DetalhePessoa({
 	const abertos = pessoa.itens.filter((i) => i.aberto > 0);
 	const acertados = pessoa.itens.filter((i) => i.aberto <= 0);
 	const saldo = pessoa.saldo;
+	const itemPagavel = (i: ItemPessoa) =>
+		i.direcao === "PAGAR" &&
+		i.aberto > 0.004 &&
+		!i.quitado &&
+		!i.recusado &&
+		!i.pagamentoInformado &&
+		(!i.opcional || i.resposta === "aceita");
+	const pagaveisGeral = abertos.filter(itemPagavel);
+	const recebiveisProprios = abertos.filter((i) => i.direcao === "RECEBER" && !i.compartilhado);
 
 	const linhaItem = (i: ItemPessoa) => {
 		const resumoOrigens =
@@ -131,7 +145,7 @@ export default function DetalhePessoa({
 				</div>
 
 				<div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-					{i.direcao === "RECEBER" && !i.quitado && !i.recusado && (
+					{i.direcao === "RECEBER" && !i.compartilhado && !i.quitado && !i.recusado && (
 						<button
 							onClick={() => onAlternarOpcional(i)}
 							title={i.opcional ? "Tornar obrigatória" : "Tornar opcional (a pessoa pode recusar)"}
@@ -144,6 +158,16 @@ export default function DetalhePessoa({
 							}`}>
 							{i.opcional ? (i.resposta === "aceita" ? "Opcional · aceita" : "Opcional · aguardando") : "Obrigatória"}
 						</button>
+					)}
+					{i.compartilhado && i.opcional && !i.quitado && !i.recusado && (
+						<span
+							className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase ${
+								i.resposta === "aceita"
+									? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
+									: "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200"
+							}`}>
+							{i.resposta === "aceita" ? "Opcional · aceita" : "Opcional"}
+						</span>
 					)}
 
 					<div className="text-right leading-tight min-w-[96px]">
@@ -161,22 +185,53 @@ export default function DetalhePessoa({
 					</div>
 
 					<span className="flex items-center gap-1.5 shrink-0">
-						<button
-							onClick={() => onEditar(i.id)}
-							title="Editar"
-							aria-label="Editar"
-							className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer">
-							<Pencil size={14} />
-						</button>
-						{i.aberto > 0 ? (
+						{!i.compartilhado && (
 							<button
-								onClick={() => (i.direcao === "RECEBER" ? onReceber([i.id], i.aberto) : onPagar(i))}
-								className={`px-3 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer ${
-									i.direcao === "RECEBER" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-rose-500 hover:bg-rose-600"
-								}`}>
-								{i.direcao === "RECEBER" ? "Recebi" : "Paguei"}
+								onClick={() => onEditar(i.id)}
+								title="Editar"
+								aria-label="Editar"
+								className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer">
+								<Pencil size={14} />
 							</button>
-						) : i.quitado ? (
+						)}
+						{i.compartilhado && i.opcional && i.direcao === "PAGAR" && !i.quitado && !i.resposta && onResponderOpcional ? (
+							<>
+								<button
+									onClick={() => onResponderOpcional(i, true)}
+									className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer">
+									<Check size={13} /> Aceitar
+								</button>
+								<button
+									onClick={() => onResponderOpcional(i, false)}
+									className="px-2.5 py-1.5 rounded-xl border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold flex items-center gap-1 cursor-pointer">
+									<X size={13} /> Recusar
+								</button>
+							</>
+						) : i.compartilhado && i.pagamentoInformado && !i.quitado ? (
+							<span className="px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[11px] font-bold whitespace-nowrap">
+								⏳ Aguardando confirmação
+							</span>
+						) : i.aberto > 0 ? (
+							i.direcao === "RECEBER" ? (
+								!i.compartilhado ? (
+									<button
+										onClick={() => onReceber([i.id], i.aberto)}
+										className="px-3 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer bg-emerald-600 hover:bg-emerald-700">
+										Recebi
+									</button>
+								) : (
+									<span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+										Em aberto
+									</span>
+								)
+							) : (
+								<button
+									onClick={() => onPagar(i)}
+									className="px-3 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer bg-rose-500 hover:bg-rose-600">
+									Paguei
+								</button>
+							)
+						) : i.quitado && !i.compartilhado ? (
 							<button
 								onClick={() => onDesfazer(i.id)}
 								title="Desfazer pagamento"
@@ -225,22 +280,22 @@ export default function DetalhePessoa({
 					</div>
 
 					<div className="flex flex-wrap items-center gap-2 shrink-0">
-						{pessoa.pagar > 0.009 && onPagarVarios && (
+						{pagaveisGeral.length > 0 && onPagarVarios && (
 							<button
-								onClick={onPagarVarios}
+								onClick={() => onPagarVarios(pagaveisGeral)}
 								title="Um valor só (ex.: Pix de várias parcelas): quita do mais antigo para o mais novo"
 								className="px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-2 shadow-md shadow-rose-600/20 cursor-pointer">
 								<Send size={15} /> Paguei
 							</button>
 						)}
-						{pessoa.receber > 0.009 && (
+						{recebiveisProprios.length > 0 && (
 							<button
 								onClick={() => onReceber()}
 								className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-2 shadow-md shadow-emerald-600/20 cursor-pointer">
 								<HandCoins size={15} /> Receber pagamento
 							</button>
 						)}
-						{pessoa.receber > 0.009 && (
+						{pessoa.devedor && pessoa.receber > 0.009 && (
 							<button
 								onClick={onCobrar}
 								className="px-4 py-2.5 rounded-2xl bg-[#25D366] hover:bg-[#20bd5a] text-white text-xs font-black flex items-center gap-2 cursor-pointer">
@@ -252,7 +307,7 @@ export default function DetalhePessoa({
 							className="px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
 							<Download size={15} /> Excel
 						</button>
-						{!temConta && (
+						{!temConta && !pessoa.contato?.compartilhado && (
 							<button
 								onClick={onConvidar}
 								className="px-4 py-2.5 rounded-2xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
@@ -353,20 +408,33 @@ export default function DetalhePessoa({
 											: "você deve",
 							};
 						}}
-						acao={(lista) =>
-							lista.every((i) => i.direcao === "RECEBER") ? (
-								<button
-									onClick={() =>
-										onReceber(
-											lista.map((i) => i.id),
-											Math.round(lista.reduce((s, i) => s + i.aberto, 0) * 100) / 100
-										)
-									}
-									className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap">
-									Recebi o mês
-								</button>
-							) : null
-						}
+						acao={(lista) => {
+							if (lista.every((i) => i.direcao === "RECEBER" && !i.compartilhado)) {
+								return (
+									<button
+										onClick={() =>
+											onReceber(
+												lista.map((i) => i.id),
+												Math.round(lista.reduce((s, i) => s + i.aberto, 0) * 100) / 100
+											)
+										}
+										className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap">
+										Recebi o mês
+									</button>
+								);
+							}
+							const pagaveisMes = lista.filter(itemPagavel);
+							if (pagaveisMes.length > 0 && onPagarVarios) {
+								return (
+									<button
+										onClick={() => onPagarVarios(pagaveisMes)}
+										className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap">
+										Paguei o mês
+									</button>
+								);
+							}
+							return null;
+						}}
 						renderItem={(i) => linhaItem(i)}
 					/>
 				)}

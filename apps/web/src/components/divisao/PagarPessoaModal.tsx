@@ -3,6 +3,7 @@ import { toast } from "react-hot-toast";
 import { Check, X } from "lucide-react";
 import InputMoeda, { lerMoeda } from "../InputMoeda";
 import { recebimentosDivisaoService } from "../../../../../packages/services/recebimentos-divisao.service";
+import { notificacoesService } from "../../../../../packages/services/notificacoes.service";
 import { hojeISO } from "../../../../../packages/utils/datas";
 import type { ItemPessoa } from "../../lib/divisaoPessoas";
 
@@ -23,9 +24,20 @@ export default function PagarPessoaModal(props: {
 	onSalvo: () => void;
 }) {
 	const itens = useMemo(
-		() => [...props.itens].filter((i) => i.aberto > 0.004).sort((a, b) => a.data.localeCompare(b.data) || a.id.localeCompare(b.id)),
+		() =>
+			[...props.itens]
+				.filter(
+					(i) =>
+						i.aberto > 0.004 &&
+						!i.recusado &&
+						!i.pagamentoInformado &&
+						(!i.opcional || i.resposta === "aceita"),
+				)
+				.sort((a, b) => a.data.localeCompare(b.data) || a.id.localeCompare(b.id)),
 		[props.itens],
 	);
+	const temCompartilhados = itens.some((i) => i.compartilhado);
+	const soCompartilhados = itens.length > 0 && itens.every((i) => i.compartilhado);
 	const hoje = hojeISO();
 	const vencidos = cent(itens.filter((i) => i.data <= hoje).reduce((s, i) => s + i.aberto, 0));
 	const total = cent(itens.reduce((s, i) => s + i.aberto, 0));
@@ -61,19 +73,56 @@ export default function PagarPessoaModal(props: {
 
 	const salvar = async () => {
 		if (!(v > 0)) return toast.error("Informe quanto você pagou.");
+		const selecionados = previa.filter((p) => p.usar > 0.004);
+		if (selecionados.length === 0) return toast.error("Nenhum item elegível para pagamento.");
 		setSalvando(true);
 		try {
-			const r = await recebimentosDivisaoService.registrarPagamentoFeito(props.userId, {
-				contatoId: props.contato.id,
-				valor: v,
-				data,
-				itemIds: itens.map((i) => i.id),
-				limites: Object.fromEntries(itens.map((i) => [i.id, i.aberto])),
-			});
-			const partes = [`${r.quitados} quitado(s)`];
-			if (r.parciais) partes.push(`${r.parciais} parcial`);
-			toast.success(`Pagamento de ${moeda(r.aplicado)} a ${primeiro}: ${partes.join(", ")}.`);
-			if (r.sobra > 0.009) toast(`Sobrou ${moeda(r.sobra)} além do que você devia a ${primeiro}.`, { icon: "ℹ️" });
+			const proprios = selecionados.filter((p) => !p.i.compartilhado);
+			const compartilhados = selecionados.filter((p) => p.i.compartilhado);
+
+			let avisados = 0;
+			let erroCompartilhado = "";
+			for (const p of compartilhados) {
+				const res: any = await notificacoesService.informarPagamento(p.i.id, p.usar);
+				if (res?.ok) {
+					avisados++;
+				} else {
+					const motivos: Record<string, string> = {
+						valor_maior: `O valor passa do que falta em "${p.i.descricao}".`,
+						responder_antes: `Aceite a cobrança opcional "${p.i.descricao}" antes de pagar.`,
+						ja_quitado: `"${p.i.descricao}" já está quitado.`,
+						recusada: `"${p.i.descricao}" foi recusada.`,
+					};
+					erroCompartilhado = motivos[res?.motivo] || res?.motivo || "Não foi possível avisar o pagamento.";
+				}
+			}
+
+			let resProprios: { aplicado: number; quitados: number; parciais: number; sobra: number } | null = null;
+			if (proprios.length > 0) {
+				const somaProprios = cent(proprios.reduce((s, p) => s + p.usar, 0));
+				resProprios = await recebimentosDivisaoService.registrarPagamentoFeito(props.userId, {
+					contatoId: props.contato.id,
+					valor: somaProprios,
+					data,
+					itemIds: proprios.map((p) => p.i.id),
+					limites: Object.fromEntries(proprios.map((p) => [p.i.id, p.i.aberto])),
+				});
+			}
+
+			if (avisados > 0 && resProprios) {
+				toast.success(`Pagamento registrado e ${avisados} item(ns) avisado(s) a ${primeiro} para confirmação.`);
+			} else if (avisados > 0) {
+				toast.success(`${primeiro} foi avisada(o) do pagamento de ${avisados} item(ns) e vai confirmar o recebimento.`);
+			} else if (resProprios) {
+				const partes = [`${resProprios.quitados} quitado(s)`];
+				if (resProprios.parciais) partes.push(`${resProprios.parciais} parcial`);
+				toast.success(`Pagamento de ${moeda(resProprios.aplicado)} a ${primeiro}: ${partes.join(", ")}.`);
+			} else if (erroCompartilhado) {
+				toast.error(erroCompartilhado);
+				return;
+			}
+
+			if (sobra > 0.009) toast(`Sobrou ${moeda(sobra)} além do que você devia a ${primeiro}.`, { icon: "ℹ️" });
 			props.onSalvo();
 		} catch (e: any) {
 			toast.error(e?.message || "Não foi possível registrar o pagamento.");
@@ -163,15 +212,23 @@ export default function PagarPessoaModal(props: {
 					</p>
 				)}
 
+				{temCompartilhados && (
+					<p className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+						{soCompartilhados
+							? `${primeiro} receberá o aviso de pagamento no app para confirmar o recebimento.`
+							: `Itens lançados por ${primeiro} serão enviados como aviso de pagamento para confirmação.`}
+					</p>
+				)}
+
 				<div className="flex gap-2 justify-end">
 					<button onClick={props.onClose} className="px-4 py-2.5 rounded-xl font-black text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
 						Cancelar
 					</button>
 					<button
 						onClick={salvar}
-						disabled={salvando || !(v > 0)}
+						disabled={salvando || !(v > 0) || itens.length === 0}
 						className="px-5 py-2.5 rounded-xl font-black text-sm bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-60 cursor-pointer">
-						{salvando ? "Salvando..." : "Confirmar pagamento"}
+						{salvando ? "Enviando..." : soCompartilhados ? `Avisar ${primeiro}` : "Confirmar pagamento"}
 					</button>
 				</div>
 			</div>

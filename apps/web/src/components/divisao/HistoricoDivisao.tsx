@@ -29,7 +29,7 @@ interface Linha {
 	contatoId: string | null;
 	nome: string;
 	grupo?: string;
-	itens: { id: string; descricao: string; valor: number; aberto: number; quitado: boolean; recusado: boolean }[];
+	itens: { id: string; descricao: string; valor: number; aberto: number; quitado: boolean; recusado: boolean; compartilhado?: boolean }[];
 	total: number;
 	aberto: number;
 }
@@ -75,6 +75,7 @@ export default function HistoricoDivisao({ transacoes, contatos, onEditar, onAbr
 				aberto,
 				quitado: Boolean(t.terceiro_pago),
 				recusado,
+				compartilhado: Boolean(t.compartilhado || meta.compartilhado),
 			});
 			if (!recusado) l.total = Math.round((l.total + valor) * 100) / 100;
 			l.aberto = Math.round((l.aberto + aberto) * 100) / 100;
@@ -151,7 +152,7 @@ export default function HistoricoDivisao({ transacoes, contatos, onEditar, onAbr
 					<span className={`text-sm sm:text-base font-black tabular-nums shrink-0 ${l.receber ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
 						{l.receber ? "+" : "−"} {moeda(l.total)}
 					</span>
-					{!varios && (
+					{!varios && !l.itens[0].compartilhado && (
 						<button onClick={() => onEditar(l.itens[0].id)} title="Editar" aria-label="Editar" className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer shrink-0">
 							<Pencil size={13} />
 						</button>
@@ -164,9 +165,11 @@ export default function HistoricoDivisao({ transacoes, contatos, onEditar, onAbr
 								<span className={`truncate ${i.recusado ? "line-through text-slate-400" : "text-slate-600 dark:text-slate-300"}`}>{i.descricao}</span>
 								<span className="flex items-center gap-1.5 shrink-0">
 									<span className="font-bold tabular-nums text-slate-700 dark:text-slate-200">{moeda(i.valor)}</span>
-									<button onClick={() => onEditar(i.id)} title="Editar" aria-label="Editar" className="p-1 rounded text-slate-400 hover:text-indigo-600 cursor-pointer">
-										<Pencil size={11} />
-									</button>
+									{!i.compartilhado && (
+										<button onClick={() => onEditar(i.id)} title="Editar" aria-label="Editar" className="p-1 rounded text-slate-400 hover:text-indigo-600 cursor-pointer">
+											<Pencil size={11} />
+										</button>
+									)}
 								</span>
 							</li>
 						))}
