@@ -2716,17 +2716,21 @@ export const financeService = {
       const f = Number(card.fechamento_dia) || 1;
       const v = Number(card.vencimento_dia) || 1;
       const ancoras = lista.filter((x) => x.t.status !== "pendente");
-      for (const x of lista.filter((y) => y.t.status === "pendente")) {
+      const pendentes = lista.filter((y) => y.t.status === "pendente");
+      for (const x of pendentes) {
         // Âncora da MESMA compra: valor parecido (duas compras "Amazon 1/2" diferentes não se misturam)
-        const candidatas = ancoras.filter((a) => parecido(Number(a.t.valor), Number(x.t.valor)));
-        const refs = new Set(candidatas.map((a) => {
-          const r = getFaturaMesReferencia(String(a.t.data).slice(0, 10), f, v, card);
-          const [ano, mes] = r.split("-").map(Number);
-          const d = new Date(ano, mes - 1 - a.n, 1); // fatura da "parcela 0": identifica a compra
-          return `${d.getFullYear()}-${d.getMonth()}`;
-        }));
-        if (candidatas.length === 0 || refs.size !== 1) continue; // sem âncora ou ambíguo: não mexe
-        const ancora = candidatas.sort((a, b) => b.n - a.n)[0];
+        const candidatasConfirmadas = ancoras.filter((a) => parecido(Number(a.t.valor), Number(x.t.valor)));
+        const candidatas = candidatasConfirmadas.length > 0
+          ? candidatasConfirmadas
+          : pendentes.filter((a) => parecido(Number(a.t.valor), Number(x.t.valor)));
+        if (candidatas.length === 0) continue;
+        // Só é ambíguo se houver DUAS parcelas com o mesmo número (ex.: duas compras distintas "1/7")
+        const numeros = new Set(candidatas.map((a) => a.n));
+        if (numeros.size !== candidatas.length) continue;
+        // Usa a primeira parcela (menor n) como âncora: evita que uma parcela intermediária
+        // que caiu no dia exato do fechamento (ex.: dia 27) desloque o restante da série.
+        const ancora = [...candidatas].sort((a, b) => a.n - b.n)[0];
+        if (ancora.t.id === x.t.id) continue;
         const certa = dataDaParcelaNaFatura(String(ancora.t.data).slice(0, 10), x.n - ancora.n, f, v, card);
         const atual = String(x.t.data).slice(0, 10);
         if (getFaturaMesReferencia(atual, f, v, card) === getFaturaMesReferencia(certa, f, v, card)) continue;
