@@ -1203,13 +1203,11 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 												className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-black text-xs shadow-md shadow-emerald-600/20 transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap">
 												<Plus size={16} /> Adicionar despesa
 											</button>
-											{!grupoSelecionado.compartilhado && (
 											<button
 												onClick={() => setIsChatIaOpen(true)}
 												className="px-4 py-3 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-2xl font-black text-xs shadow-md shadow-purple-500/20 transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap">
 												<Sparkles size={16} /> Lançar com IA
 											</button>
-											)}
 											<button
 												onClick={() =>
 													exportarExcelGrupo({
@@ -2308,8 +2306,8 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 					}}
 					userId={userId}
 					contatosDisponiveis={contatos}
-					grupos={grupos.filter((g) => !g.compartilhado)}
-					grupoInicial={grupoSelecionado?.compartilhado ? null : grupoSelecionado}
+					grupos={grupos}
+					grupoInicial={grupoSelecionado}
 				/>
 			)}
 

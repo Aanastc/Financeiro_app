@@ -1,5 +1,5 @@
 import LancamentosSemContaModal from "./components/LancamentosSemContaModal";
-import CompartilhadoComigo from "./components/CompartilhadoComigo";
+import { montarPessoas } from "./lib/divisaoPessoas";
 import { ehLancamentoSemConta, lancamentosSemContaService } from "../../../packages/services/lancamentos-sem-conta.service";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { supabase } from "../../../packages/services/supabase";
@@ -779,21 +779,20 @@ export default function HomeWeb() {
 		window.open(`https://wa.me/${telefone}?text=${msg}`, "_blank");
 	};
 
-	const totalAReceberSplit = useMemo(() => {
-		const proprio = devedores.reduce((acc, d) => acc + (Number(d.total_devido) > 0 ? Number(d.total_devido) : 0), 0);
-		const comp = compartilhadas
-			.filter((i) => i.direcao === "TE_DEVEM" && !i.quitado && i.resposta !== "recusada")
-			.reduce((acc, i) => acc + Math.max(0, Number(i.valor) - Number(i.valor_pago || 0)), 0);
-		return proprio + comp;
-	}, [devedores, compartilhadas]);
+	const pessoasSplit = useMemo(
+		() => montarPessoas(devedores, credores, undefined, compartilhadas, contatos),
+		[devedores, credores, compartilhadas, contatos],
+	);
 
-	const totalAPagarSplit = useMemo(() => {
-		const proprio = credores.reduce((acc, c) => acc + (Number(c.total_devido) > 0 ? Number(c.total_devido) : 0), 0);
-		const comp = compartilhadas
-			.filter((i) => i.direcao === "VOCE_DEVE" && !i.quitado && i.resposta !== "recusada")
-			.reduce((acc, i) => acc + Math.max(0, Number(i.valor) - Number(i.valor_pago || 0)), 0);
-		return proprio + comp;
-	}, [credores, compartilhadas]);
+	const totalAReceberSplit = useMemo(
+		() => pessoasSplit.reduce((acc, p) => acc + Math.max(0, p.saldo), 0),
+		[pessoasSplit],
+	);
+
+	const totalAPagarSplit = useMemo(
+		() => pessoasSplit.reduce((acc, p) => acc + Math.max(0, -p.saldo), 0),
+		[pessoasSplit],
+	);
 
 	const saldoLiquidoSplit = totalAReceberSplit - totalAPagarSplit;
 
@@ -1350,9 +1349,6 @@ export default function HomeWeb() {
 						</div>
 					</div>
 
-					{/* O que outras pessoas dividiram com você (some sozinho se não houver nada) */}
-					<CompartilhadoComigo />
-
 					{/* KPIS COMPARTILHADAS */}
 					<div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
 						<div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs flex items-center gap-4">
@@ -1367,7 +1363,7 @@ export default function HomeWeb() {
 									{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(totalAReceberSplit)}
 								</h3>
 								<span className="text-[10px] text-slate-400 block mt-0.5">
-									{devedores.filter(d => d.total_devido > 0).length} amigo(s) com valor pendente
+									{pessoasSplit.filter((p) => p.saldo > 0.009).length} amigo(s) com valor pendente
 								</span>
 							</div>
 						</div>
@@ -1384,7 +1380,7 @@ export default function HomeWeb() {
 									{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(totalAPagarSplit)}
 								</h3>
 								<span className="text-[10px] text-slate-400 block mt-0.5">
-									{credores.filter(c => c.total_devido > 0).length} amigo(s) a quem você deve
+									{pessoasSplit.filter((p) => p.saldo < -0.009).length} amigo(s) a quem você deve
 								</span>
 							</div>
 						</div>
@@ -1502,7 +1498,7 @@ export default function HomeWeb() {
 									</button>
 								</div>
 
-								{(devedores.length === 0 && credores.filter((c: any) => c.total_devido > 0).length === 0) ? (
+								{pessoasSplit.filter((p) => Math.abs(p.saldo) > 0.009).length === 0 ? (
 									<div className="text-center py-10 px-4 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 space-y-2">
 										<CheckCircle2 size={32} className="mx-auto text-emerald-500" />
 										<p className="text-xs font-bold text-slate-700 dark:text-slate-300">Tudo em dia!</p>
@@ -1510,73 +1506,80 @@ export default function HomeWeb() {
 									</div>
 								) : (
 									<div className="space-y-3">
-										{/* Quem você deve (Credores / Acertos de compras conjuntas) */}
-										{credores.filter((c: any) => c.total_devido > 0).slice(0, 3).map((c: any) => (
-											<div
-												key={c.contato.id}
-												className="flex items-center justify-between p-3.5 rounded-2xl border border-rose-100 dark:border-rose-950/50 bg-rose-50/40 dark:bg-rose-950/20"
-											>
-												<div>
-													<div className="flex items-center gap-2">
-														<h4 className="font-bold text-xs text-slate-800 dark:text-slate-100">{c.contato.nome}</h4>
-														<span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300">
-															Você deve
-														</span>
-													</div>
-													<p className="text-[10px] text-slate-400">{c.itens?.length || 1} despesa(s) em aberto</p>
-												</div>
-
-												<div className="flex items-center gap-3">
-													<div className="text-right">
-														<span className="text-[9px] font-bold uppercase text-slate-400 block">A Pagar</span>
-														<span className="font-black text-xs text-rose-600 dark:text-rose-400">
-															R$ {Number(c.total_devido).toFixed(2)}
-														</span>
-													</div>
-													<button
-														onClick={() => navigate("/devedores?tab=amigos")}
-														className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-[11px] font-bold shadow-xs transition-colors cursor-pointer"
-														title="Ver detalhes e quitar"
+										{pessoasSplit
+											.filter((p) => Math.abs(p.saldo) > 0.009)
+											.slice(0, 5)
+											.map((p) => {
+												const deve = p.saldo < 0;
+												const abertosCount = p.itens.filter((i) => i.aberto > 0.004).length;
+												return (
+													<div
+														key={p.contato.id}
+														className={`flex items-center justify-between p-3.5 rounded-2xl border ${
+															deve
+																? "border-rose-100 dark:border-rose-950/50 bg-rose-50/40 dark:bg-rose-950/20"
+																: "border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30"
+														}`}
 													>
-														Quitar
-													</button>
-												</div>
-											</div>
-										))}
+														<div className="min-w-0">
+															<div className="flex items-center gap-2">
+																<h4 className="font-bold text-xs text-slate-800 dark:text-slate-100 truncate">{p.contato.nome}</h4>
+																<span
+																	className={`text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
+																		deve
+																			? "bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300"
+																			: "bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300"
+																	}`}
+																>
+																	{deve ? "Você deve" : "Te deve"}
+																</span>
+															</div>
+															<p className="text-[10px] text-slate-400">
+																{abertosCount} lançamento(s) em aberto
+															</p>
+														</div>
 
-										{/* Quem te deve (Devedores) */}
-										{devedores.slice(0, 3).map((d: any) => (
-											<div
-												key={d.contato.id}
-												className="flex items-center justify-between p-3.5 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30"
-											>
-												<div>
-													<div className="flex items-center gap-2">
-														<h4 className="font-bold text-xs text-slate-800 dark:text-slate-100">{d.contato.nome}</h4>
-														<span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300">
-															Te deve
-														</span>
+														<div className="flex items-center gap-3 shrink-0">
+															<div className="text-right">
+																<span className="text-[9px] font-bold uppercase text-slate-400 block">
+																	{deve ? "A Pagar" : "Pendente"}
+																</span>
+																<span
+																	className={`font-black text-xs tabular-nums ${
+																		deve ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"
+																	}`}
+																>
+																	{new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Math.abs(p.saldo))}
+																</span>
+															</div>
+															{deve ? (
+																<button
+																	onClick={() => navigate("/devedores?tab=amigos")}
+																	className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-[11px] font-bold shadow-xs transition-colors cursor-pointer"
+																	title="Ver detalhes e pagar"
+																>
+																	Pagar
+																</button>
+															) : p.devedor ? (
+																<button
+																	onClick={() => handleCobrarWhatsApp(p.devedor)}
+																	className="p-2 bg-[#25D366] hover:bg-[#20BD5A] text-white rounded-xl shadow-xs transition-colors cursor-pointer"
+																	title="Cobrar no WhatsApp"
+																>
+																	<Phone size={14} />
+																</button>
+															) : (
+																<button
+																	onClick={() => navigate("/devedores?tab=amigos")}
+																	className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold shadow-xs transition-colors cursor-pointer"
+																>
+																	Ver
+																</button>
+															)}
+														</div>
 													</div>
-													<p className="text-[10px] text-slate-400">{d.contato.telefone || "Sem telefone"}</p>
-												</div>
-
-												<div className="flex items-center gap-3">
-													<div className="text-right">
-														<span className="text-[9px] font-bold uppercase text-slate-400 block">Pendente</span>
-														<span className="font-black text-xs text-emerald-600 dark:text-emerald-400">
-															R$ {Number(d.total_devido).toFixed(2)}
-														</span>
-													</div>
-													<button
-														onClick={() => handleCobrarWhatsApp(d)}
-														className="p-2 bg-[#25D366] hover:bg-[#20BD5A] text-white rounded-xl shadow-xs transition-colors cursor-pointer"
-														title="Cobrar no WhatsApp"
-													>
-														<Phone size={14} />
-													</button>
-												</div>
-											</div>
-										))}
+												);
+											})}
 									</div>
 								)}
 							</div>
@@ -1661,7 +1664,7 @@ export default function HomeWeb() {
 				}}
 				userId={userId}
 				contatosDisponiveis={contatos}
-				grupos={grupos.filter((g) => !g.compartilhado)}
+				grupos={grupos}
 			/>
 
 			{/* MODAL DE CRIAR GRUPO */}

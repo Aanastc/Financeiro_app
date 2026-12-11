@@ -1591,12 +1591,11 @@ Regras:
 				if (error) throw error;
 				contatoId = data.id;
 			}
-			// Liga o membro do grupo ao contato (para convite, avisos e relatórios); não troca vínculo existente
-			if (r.membroId) {
+			const g = grupoAtual;
+			// Liga o membro do grupo ao contato (para convite, avisos e relatórios); só no grupo próprio (RLS)
+			if (r.membroId && !g?.compartilhado) {
 				await supabase.from("grupo_membros").update({ contato_id: contatoId }).eq("id", r.membroId).is("contato_id", null);
 			}
-
-			const g = grupoAtual;
 			const eu = meuMembro(g);
 			const hoje = hojeISO();
 			const itensPorId = new Map(r.itens.map((i) => [i.id, i]));
