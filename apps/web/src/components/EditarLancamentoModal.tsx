@@ -8,6 +8,7 @@ import type { Grupo } from "../../../../packages/services/despesas-compartilhada
 import { contatoNaDescricao, recebimentosDivisaoService } from "../../../../packages/services/recebimentos-divisao.service";
 import { assinaturasService } from "../../../../packages/services/assinaturas.service";
 import { financeService } from "../../../../packages/services/finance.service";
+import { notificacoesService } from "../../../../packages/services/notificacoes.service";
 import { descricaoSemParcela, lerParcelaDaDescricao } from "../../../../packages/utils/parcelas";
 import SeletorAssinatura from "./SeletorAssinatura";
 
@@ -554,19 +555,36 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 	const executarExclusao = async (ids: string[]) => {
 		if (!original || ids.length === 0) return;
 		setSalvando(true);
-		const { error } = await supabase.from("transacoes").delete().in("id", ids);
-		if (!error && original.cartao_id && original.usuario_id) {
-			await financeService.syncCardFaturas(original.usuario_id).catch(() => {});
-		}
-		setSalvando(false);
-		if (error) {
+		try {
+			const r = await recebimentosDivisaoService.excluirItensComRealocacao(original.usuario_id, ids);
+			if (original.cartao_id && original.usuario_id) {
+				await financeService.syncCardFaturas(original.usuario_id).catch(() => {});
+			}
+			const idsDev = r.devolucoes.map((d) => d.transacaoId).filter(Boolean) as string[];
+			if (idsDev.length > 0) notificacoesService.avisarDivisaoVinculados(idsDev);
+
+			const partes: string[] = [ids.length === 1 ? "Lançamento excluído." : `${ids.length} parcelas excluídas.`];
+			if (r.realocado > 0) {
+				partes.push(`${moeda(r.realocado)} já pagos foram abatidos em ${r.itensAbatidos} outro(s) item(ns).`);
+			}
+			for (const d of r.devolucoes) {
+				const prim = d.contatoNome.split(" ")[0];
+				partes.push(
+					d.direcao === "DEVOLVER"
+						? `Registrado ${moeda(d.valor)} para você devolver a ${prim}.`
+						: `Registrado ${moeda(d.valor)} para ${prim} te devolver.`,
+				);
+			}
+			toast.success(partes.join(" "), { duration: 6000 });
+			setConfirmandoExclusao(false);
+			onSalvo();
+			onClose();
+		} catch (e) {
+			console.error(e);
 			toast.error("Não foi possível excluir.");
-			return;
+		} finally {
+			setSalvando(false);
 		}
-		toast.success(ids.length === 1 ? "Lançamento excluído." : `${ids.length} parcelas excluídas.`);
-		setConfirmandoExclusao(false);
-		onSalvo();
-		onClose();
 	};
 
 	const excluir = async () => {
@@ -575,7 +593,12 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 			setConfirmandoExclusao(true);
 			return;
 		}
-		if (!window.confirm(`Excluir "${original.descricao}" (${moeda(Number(original.valor))})?\n\nIsso não pode ser desfeito.`)) return;
+		const pagoAtual = original.terceiro_pago ? Number(original.valor) || 0 : Math.min(Number(original.valor) || 0, Number(meta?.valor_pago) || 0);
+		const avisoPago =
+			pagoAtual > 0.009 && (original.terceiro || meta?.parceria_credor_id)
+				? `\n\nJá existem ${moeda(pagoAtual)} pagos neste item. Ao excluir, esse valor será abatido de outro item em aberto ou registrado como devolução.`
+				: "";
+		if (!window.confirm(`Excluir "${original.descricao}" (${moeda(Number(original.valor))})?${avisoPago}\n\nIsso não pode ser desfeito.`)) return;
 		await executarExclusao([original.id]);
 	};
 
@@ -927,6 +950,11 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 									<p className="text-[11px] text-rose-700/80 dark:text-rose-300/80 mt-0.5">
 										Escolha o que deseja excluir (esta ação não pode ser desfeita):
 									</p>
+									{parcelasSerie.some((p) => p.paga) && (original.terceiro || meta?.parceria_credor_id) && (
+										<p className="text-[11px] font-semibold text-amber-800 dark:text-amber-200 mt-1.5 bg-amber-100/70 dark:bg-amber-900/30 px-2.5 py-1.5 rounded-lg">
+											Valores já pagos nas parcelas excluídas serão abatidos automaticamente em outros itens em aberto — ou registrados para devolução se não houver saldo.
+										</p>
+									)}
 								</div>
 								<div className="flex flex-col gap-2">
 									<button

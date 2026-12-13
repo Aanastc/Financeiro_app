@@ -1,7 +1,7 @@
 import { inserirMovimentacoes } from "./finance.service";
 import { supabase } from "./supabase";
 import { buscarTodasPaginas } from "./paginacao";
-import { dataLocalISO } from "../utils/datas";
+import { dataLocalISO, hojeISO } from "../utils/datas";
 
 /**
  * Recebimentos de despesas divididas ("a Julia me pagou R$ 89,79 por Pix").
@@ -507,5 +507,312 @@ export const recebimentosDivisaoService = {
       documentoImportadoId: t.documentoImportadoId,
     });
     return { resultado: "abatido", contatoNome: contato.nome };
+  },
+
+  /**
+   * Exclui um ou mais lançamentos da divisão de contas preservando o que já foi pago:
+   *  - Se a outra pessoa já havia pago parte/tudo do item excluído (terceiro = true):
+   *      1) realoca o valor pago para outros itens em aberto dessa mesma pessoa (mais antigos primeiro);
+   *      2) se ainda sobrar, cria um lançamento de devolução ("Você deve R$ sobra" — quem pagou a compra precisa devolver).
+   *  - Se você já havia pago parte/tudo de um item que devia a outra pessoa (parceria_credor_id):
+   *      1) realoca para outros itens em aberto que você deve a essa mesma pessoa;
+   *      2) se ainda sobrar, cria um lançamento de devolução ("Fulano te deve R$ sobra" — quem pagou a compra precisa devolver).
+   */
+  async excluirItensComRealocacao(
+    usuarioId: string,
+    ids: string[],
+  ): Promise<{
+    excluidos: number;
+    realocado: number;
+    itensAbatidos: number;
+    devolucoes: { contatoNome: string; valor: number; direcao: "DEVOLVER" | "RECEBER_DEVOLUCAO"; transacaoId?: string }[];
+  }> {
+    if (!ids.length) return { excluidos: 0, realocado: 0, itensAbatidos: 0, devolucoes: [] };
+
+    const { data: itens, error: errBusca } = await supabase
+      .from("transacoes")
+      .select("id, usuario_id, tipo, descricao, valor, data, observacao, terceiro, terceiro_pago, contato_id")
+      .eq("usuario_id", usuarioId)
+      .in("id", ids);
+    if (errBusca) throw errBusca;
+
+    const lista = (itens || []) as any[];
+    const idsSet = new Set(ids);
+    const hoje = hojeISO();
+
+    type CreditoPessoa = {
+      contatoId: string;
+      contatoNome: string;
+      valor: number;
+      titulo: string;
+      grupoId?: string;
+      grupoNome?: string;
+      autorMembroId?: string | null;
+      participanteId?: string;
+    };
+
+    // Créditos de quem te devia (terceiro = true) e já pagou
+    const creditosReceber = new Map<string, CreditoPessoa>();
+    // Créditos seus de itens que você devia a alguém (parceria_credor_id) e já pagou
+    const creditosPagar = new Map<string, CreditoPessoa>();
+
+    const somarCredito = (mapa: Map<string, CreditoPessoa>, c: CreditoPessoa) => {
+      if (c.valor <= 0.009 || !c.contatoId) return;
+      const atual = mapa.get(c.contatoId);
+      if (atual) {
+        atual.valor = centavos(atual.valor + c.valor);
+      } else {
+        mapa.set(c.contatoId, { ...c, valor: centavos(c.valor) });
+      }
+    };
+
+    const tituloLimpoDe = (t: any, meta: Record<string, any>) =>
+      String(meta.descricao_original || t.descricao || "Compra")
+        .replace(/\s*\(Parte [^)]*\)\s*$/i, "")
+        .replace(/\s*\[[^\]]*\]\s*$/, "")
+        .replace(/\s*\(\d+\/\d+\)\s*/g, " ")
+        .trim();
+
+    for (const t of lista) {
+      const meta = lerMeta(t.observacao);
+      const valorItem = Number(t.valor) || 0;
+      if (valorItem <= 0) continue;
+      const jaPago = t.terceiro_pago ? valorItem : Math.min(valorItem, Number(meta.valor_pago) || 0);
+      if (jaPago <= 0.009) continue;
+
+      const titulo = tituloLimpoDe(t, meta);
+
+      if (t.terceiro) {
+        const cid = t.contato_id || meta.contato_id;
+        if (cid) {
+          const part = Array.isArray(meta.participantes)
+            ? meta.participantes.find((p: any) => !p.is_user && (p.contato_id === cid || p.id === cid))
+            : null;
+          somarCredito(creditosReceber, {
+            contatoId: cid,
+            contatoNome: String(meta.contato_nome || part?.nome || "Contato"),
+            valor: jaPago,
+            titulo,
+            grupoId: meta.grupo_id,
+            grupoNome: meta.grupo_nome,
+            autorMembroId: meta.autor_membro_id || null,
+            participanteId: part?.id,
+          });
+        } else if (Array.isArray(meta.participantes)) {
+          const outros = meta.participantes.filter((p: any) => !p.is_user && p.contato_id && Number(p.valor_devido) > 0);
+          const somaOutros = outros.reduce((s: number, p: any) => s + Number(p.valor_devido), 0);
+          if (somaOutros > 0) {
+            for (const p of outros) {
+              const parte = centavos((jaPago * Number(p.valor_devido)) / somaOutros);
+              somarCredito(creditosReceber, {
+                contatoId: p.contato_id,
+                contatoNome: String(p.nome || "Contato"),
+                valor: parte,
+                titulo,
+                grupoId: meta.grupo_id,
+                grupoNome: meta.grupo_nome,
+                autorMembroId: meta.autor_membro_id || null,
+                participanteId: p.id,
+              });
+            }
+          }
+        }
+      } else if (meta.parceria_credor_id) {
+        somarCredito(creditosPagar, {
+          contatoId: String(meta.parceria_credor_id),
+          contatoNome: String(meta.parceria_credor_nome || "Contato"),
+          valor: jaPago,
+          titulo,
+          grupoId: meta.grupo_id,
+          grupoNome: meta.grupo_nome,
+          autorMembroId: meta.autor_membro_id || null,
+        });
+      }
+    }
+
+    // 1) Exclui os lançamentos solicitados
+    const { error: errDel } = await supabase.from("transacoes").delete().eq("usuario_id", usuarioId).in("id", ids);
+    if (errDel) throw errDel;
+
+    let realocado = 0;
+    let itensAbatidos = 0;
+    const devolucoes: { contatoNome: string; valor: number; direcao: "DEVOLVER" | "RECEBER_DEVOLUCAO"; transacaoId?: string }[] = [];
+
+    // Busca nomes atualizados dos contatos se necessário
+    const todosContatoIds = Array.from(new Set([...creditosReceber.keys(), ...creditosPagar.keys()]));
+    const nomesContatos = new Map<string, string>();
+    if (todosContatoIds.length > 0) {
+      const { data: cts } = await supabase.from("contatos").select("id, nome").in("id", todosContatoIds);
+      for (const c of cts || []) nomesContatos.set(c.id, c.nome);
+    }
+
+    // 2) Realoca créditos de quem te devia (terceiro = true)
+    for (const c of creditosReceber.values()) {
+      const nome = nomesContatos.get(c.contatoId) || c.contatoNome;
+      let sobra = c.valor;
+
+      const abertos = (await this.itensEmAberto(usuarioId, c.contatoId)).filter((it) => !idsSet.has(it.id));
+      for (const it of abertos) {
+        if (sobra <= 0.009) break;
+        const abate = centavos(Math.min(it.aberto, sobra));
+        if (abate <= 0) continue;
+        const pagoAntes = Number(it.meta.valor_pago) || 0;
+        const novoPago = centavos(pagoAntes + abate);
+        const quitou = novoPago >= Number(it.valor) - 0.005;
+        const pagamentos = [
+          ...(Array.isArray(it.meta.pagamentos) ? it.meta.pagamentos : []),
+          { valor: abate, data: hoje, tipo: "realocacao_exclusao", descricao: `Crédito realocado de "${c.titulo}" (excluído)` },
+        ];
+        const novaMeta = { ...it.meta, valor_pago: novoPago, data_pagamento: hoje, pagamentos };
+        await supabase
+          .from("transacoes")
+          .update({ terceiro_pago: quitou, observacao: JSON.stringify(novaMeta) })
+          .eq("id", it.id)
+          .eq("usuario_id", usuarioId);
+        sobra = centavos(sobra - abate);
+        realocado = centavos(realocado + abate);
+        itensAbatidos++;
+      }
+
+      // Sobrou valor pago sem outro saldo devedor → quem pagou a compra precisa devolver
+      if (sobra > 0.009) {
+        const metaDev: Record<string, any> = {
+          is_split: true,
+          split_tipo: c.grupoId ? "grupo" : "amigo",
+          descricao_original: `Devolver: ${c.titulo}`,
+          valor_total: sobra,
+          pago_por: "AMIGO",
+          parceria_credor_id: c.contatoId,
+          parceria_credor_nome: nome,
+          devolucao_exclusao: true,
+          nota: `Devolução de valor já pago por ${nome} em "${c.titulo}" (excluído).`,
+          ...(c.grupoId
+            ? {
+                grupo_id: c.grupoId,
+                grupo_nome: c.grupoNome,
+                pago_por_id: c.participanteId || c.contatoId,
+                pago_por_nome: nome,
+                voce_pagou: false,
+                autor_membro_id: c.autorMembroId || null,
+                participantes: [{ id: c.autorMembroId || "user", nome: "Você", is_user: true, valor_devido: sobra }],
+              }
+            : {}),
+        };
+        const { data: ins } = await supabase
+          .from("transacoes")
+          .insert([
+            {
+              usuario_id: usuarioId,
+              tipo: "DESPESA",
+              descricao: `Devolver: ${c.titulo} - ${nome}`,
+              valor: sobra,
+              data: hoje,
+              terceiro: false,
+              terceiro_pago: false,
+              considerar_soma: false,
+              status: "confirmada",
+              observacao: JSON.stringify(metaDev),
+            },
+          ])
+          .select("id")
+          .maybeSingle();
+        devolucoes.push({ contatoNome: nome, valor: sobra, direcao: "DEVOLVER", transacaoId: ins?.id });
+      }
+    }
+
+    // 3) Realoca créditos de itens que você devia (parceria_credor_id)
+    for (const c of creditosPagar.values()) {
+      const nome = nomesContatos.get(c.contatoId) || c.contatoNome;
+      let sobra = c.valor;
+
+      const candidatas = await buscarTodasPaginas<any>((de, ate) =>
+        supabase
+          .from("transacoes")
+          .select("id, data, descricao, valor, observacao, terceiro_pago")
+          .eq("usuario_id", usuarioId)
+          .eq("terceiro", false)
+          .eq("terceiro_pago", false)
+          .ilike("observacao", "%parceria_credor_id%")
+          .order("data", { ascending: true })
+          .order("id")
+          .range(de, ate),
+      );
+      const abertos = candidatas
+        .filter((t) => !idsSet.has(t.id))
+        .map((t) => {
+          const meta = lerMeta(t.observacao);
+          const pago = Number(meta.valor_pago) || 0;
+          return { ...t, meta, aberto: centavos(Math.max(0, Number(t.valor) - pago)) };
+        })
+        .filter((t) => t.meta.parceria_credor_id === c.contatoId && t.aberto > 0);
+
+      for (const it of abertos) {
+        if (sobra <= 0.009) break;
+        const abate = centavos(Math.min(it.aberto, sobra));
+        if (abate <= 0) continue;
+        const pagoAntes = Number(it.meta.valor_pago) || 0;
+        const novoPago = centavos(pagoAntes + abate);
+        const quitou = novoPago >= Number(it.valor) - 0.005;
+        const pagamentos = [
+          ...(Array.isArray(it.meta.pagamentos) ? it.meta.pagamentos : []),
+          { valor: abate, data: hoje, tipo: "realocacao_exclusao", descricao: `Crédito realocado de "${c.titulo}" (excluído)` },
+        ];
+        const novaMeta = { ...it.meta, valor_pago: novoPago, data_pagamento: hoje, pagamentos };
+        await supabase
+          .from("transacoes")
+          .update({ terceiro_pago: quitou, observacao: JSON.stringify(novaMeta) })
+          .eq("id", it.id)
+          .eq("usuario_id", usuarioId);
+        sobra = centavos(sobra - abate);
+        realocado = centavos(realocado + abate);
+        itensAbatidos++;
+      }
+
+      // Sobrou valor pago por você sem outro item em aberto → a pessoa precisa te devolver
+      if (sobra > 0.009) {
+        const metaDev: Record<string, any> = {
+          is_split: true,
+          split_tipo: c.grupoId ? "grupo" : "amigo",
+          descricao_original: `Devolver: ${c.titulo}`,
+          valor_total: sobra,
+          pago_por: "VOCE",
+          contato_id: c.contatoId,
+          contato_nome: nome,
+          ja_no_extrato: true,
+          devolucao_exclusao: true,
+          nota: `Devolução de valor já pago por você em "${c.titulo}" (excluído).`,
+          ...(c.grupoId
+            ? {
+                grupo_id: c.grupoId,
+                grupo_nome: c.grupoNome,
+                voce_pagou: true,
+                autor_membro_id: c.autorMembroId || null,
+              }
+            : {}),
+        };
+        const { data: ins } = await supabase
+          .from("transacoes")
+          .insert([
+            {
+              usuario_id: usuarioId,
+              tipo: "DESPESA",
+              descricao: `Devolver: ${c.titulo} (Parte ${nome})`,
+              valor: sobra,
+              data: hoje,
+              terceiro: true,
+              terceiro_pago: false,
+              contato_id: c.contatoId,
+              considerar_soma: false,
+              status: "confirmada",
+              observacao: JSON.stringify(metaDev),
+            },
+          ])
+          .select("id")
+          .maybeSingle();
+        devolucoes.push({ contatoNome: nome, valor: sobra, direcao: "RECEBER_DEVOLUCAO", transacaoId: ins?.id });
+      }
+    }
+
+    return { excluidos: lista.length, realocado, itensAbatidos, devolucoes };
   },
 };
