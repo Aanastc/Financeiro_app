@@ -2303,7 +2303,7 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 				/>
 			)}
 
-			<EditarLancamentoModal transacaoId={editandoId} onClose={() => setEditandoId(null)} onSalvo={loadAllData} grupos={grupos} />
+			<EditarLancamentoModal transacaoId={editandoId} onClose={() => setEditandoId(null)} onSalvo={loadAllData} tipoCategoria="DESPESA" grupos={grupos} />
 
 			<EditarLoteModal itens={loteEdicao?.itens || null} titulo={loteEdicao?.titulo} onClose={() => setLoteEdicao(null)} onSalvo={loadAllData} />
 

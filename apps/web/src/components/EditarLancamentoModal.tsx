@@ -7,6 +7,8 @@ import { supabase } from "../../../../packages/services/supabase";
 import type { Grupo } from "../../../../packages/services/despesas-compartilhadas.service";
 import { contatoNaDescricao, recebimentosDivisaoService } from "../../../../packages/services/recebimentos-divisao.service";
 import { assinaturasService } from "../../../../packages/services/assinaturas.service";
+import { financeService } from "../../../../packages/services/finance.service";
+import { descricaoSemParcela, lerParcelaDaDescricao } from "../../../../packages/utils/parcelas";
 import SeletorAssinatura from "./SeletorAssinatura";
 
 /** O que é este lançamento (gasto/entrada comum) */
@@ -50,6 +52,15 @@ const paraTexto = (v: number) => (Number(v) || 0).toFixed(2).replace(".", ",");
 const moeda = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const centavos = (v: number) => Math.round(v * 100) / 100;
 const semVoce = (n?: string) => (n || "").replace(/\s*\(Você\)$/, "");
+const normSerie = (s?: string | null) =>
+	String(s || "")
+		.replace(/\s*\(Parte [^)]*\)\s*$/i, "")
+		.replace(/\s*\[[^\]]*\]\s*$/, "")
+		.replace(/\s*\(\d+\/\d+\)\s*/g, " ")
+		.normalize("NFD")
+		.replace(/[\u0300-\u036f]/g, "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]/g, "");
 
 /** Divide `total` igualmente entre `n` pessoas; os centavos que sobram vão para as primeiras. */
 const dividirIgual = (total: number, n: number) => {
@@ -119,6 +130,9 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 	const [itensDivida, setItensDivida] = useState<{ id: string; data: string; descricao: string; aberto: number }[]>([]);
 	const [assinaturaId, setAssinaturaId] = useState("");
 	const [assinaturaInicial, setAssinaturaInicial] = useState("");
+	// Outras parcelas da mesma compra (para permitir excluir toda a compra de uma vez)
+	const [parcelasSerie, setParcelasSerie] = useState<{ id: string; data: string; valor: number; paga: boolean }[]>([]);
+	const [confirmandoExclusao, setConfirmandoExclusao] = useState(false);
 
 	const meta = useMemo(() => lerMeta(original?.observacao), [original]);
 	const sufixoGrupo = meta?.grupo_nome ? ` [${meta.grupo_nome}]` : "";
@@ -134,6 +148,8 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 		if (!transacaoId) return;
 		setCarregando(true);
 		setOriginal(null);
+		setParcelasSerie([]);
+		setConfirmandoExclusao(false);
 		supabase
 			.from("transacoes")
 			.select("id, usuario_id, tipo, descricao, valor, data, observacao, terceiro, terceiro_pago, categoria_id, contato_id, conta_id, cartao_id, considerar_soma")
@@ -151,6 +167,47 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				setValor(paraTexto(Number(t.valor)));
 				setData(t.data);
 				setCategoriaId(t.categoria_id || "");
+
+				// Detecta se faz parte de uma compra parcelada (divisão ou cartão) para oferecer exclusão da compra inteira
+				const totalSplit = Number(m?.total_parcelas || m?.total_meses) || 0;
+				const parcDesc = lerParcelaDaDescricao(t.descricao);
+				if (totalSplit > 1 || (parcDesc && parcDesc.total >= 2)) {
+					let q = supabase
+						.from("transacoes")
+						.select("id, descricao, valor, data, observacao, terceiro_pago, cartao_id, contato_id")
+						.eq("usuario_id", t.usuario_id)
+						.eq("tipo", t.tipo);
+					if (t.contato_id) q = q.eq("contato_id", t.contato_id);
+					if (t.cartao_id) q = q.eq("cartao_id", t.cartao_id);
+					q.order("data", { ascending: true }).then(({ data: candidatas }) => {
+						const baseAlvo = totalSplit > 1 ? normSerie(m?.descricao_original || t.descricao) : normSerie(descricaoSemParcela(t.descricao));
+						const lista = (candidatas || []).filter((c: any) => {
+							if (c.id === t.id) return true;
+							const cm = lerMeta(c.observacao);
+							if (totalSplit > 1) {
+								const cTotal = Number(cm?.total_parcelas || cm?.total_meses) || 0;
+								if (cTotal !== totalSplit) return false;
+								if (m?.lote_id && cm?.lote_id && cm.lote_id !== m.lote_id) return false;
+								if (m?.grupo_id && cm?.grupo_id !== m.grupo_id) return false;
+								if (t.contato_id && c.contato_id !== t.contato_id) return false;
+								return normSerie(cm?.descricao_original || c.descricao) === baseAlvo;
+							}
+							const cp = lerParcelaDaDescricao(c.descricao);
+							if (!cp || cp.total !== parcDesc!.total) return false;
+							if ((c.cartao_id || null) !== (t.cartao_id || null)) return false;
+							return normSerie(descricaoSemParcela(c.descricao)) === baseAlvo;
+						});
+						if (lista.length > 1) {
+							setParcelasSerie(
+								lista.map((c: any) => {
+									const cm = lerMeta(c.observacao);
+									const paga = Boolean(c.terceiro_pago) || Number(cm?.valor_pago || 0) > 0;
+									return { id: c.id, data: String(c.data || ""), valor: Number(c.valor || 0), paga };
+								}),
+							);
+						}
+					});
+				}
 				setContaId(t.conta_id || "");
 				setCartaoId(t.cartao_id || "");
 				setConsiderarSoma(t.considerar_soma !== false);
@@ -494,19 +551,32 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 		}
 	};
 
-	const excluir = async () => {
-		if (!original) return;
-		if (!window.confirm(`Excluir "${original.descricao}" (${moeda(Number(original.valor))})?\n\nIsso não pode ser desfeito.`)) return;
+	const executarExclusao = async (ids: string[]) => {
+		if (!original || ids.length === 0) return;
 		setSalvando(true);
-		const { error } = await supabase.from("transacoes").delete().eq("id", original.id);
+		const { error } = await supabase.from("transacoes").delete().in("id", ids);
+		if (!error && original.cartao_id && original.usuario_id) {
+			await financeService.syncCardFaturas(original.usuario_id).catch(() => {});
+		}
 		setSalvando(false);
 		if (error) {
 			toast.error("Não foi possível excluir.");
 			return;
 		}
-		toast.success("Lançamento excluído.");
+		toast.success(ids.length === 1 ? "Lançamento excluído." : `${ids.length} parcelas excluídas.`);
+		setConfirmandoExclusao(false);
 		onSalvo();
 		onClose();
+	};
+
+	const excluir = async () => {
+		if (!original) return;
+		if (parcelasSerie.length > 1) {
+			setConfirmandoExclusao(true);
+			return;
+		}
+		if (!window.confirm(`Excluir "${original.descricao}" (${moeda(Number(original.valor))})?\n\nIsso não pode ser desfeito.`)) return;
+		await executarExclusao([original.id]);
 	};
 
 	const campo =
@@ -848,6 +918,60 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 								Já pago/abatido: <strong>{moeda(jaPago)}</strong> — falta {moeda(Math.max(0, valorFinal - jaPago))}.
 							</p>
 						)}
+						{confirmandoExclusao && parcelasSerie.length > 1 && (
+							<div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/30 p-4 space-y-3">
+								<div>
+									<p className="text-xs font-black text-rose-800 dark:text-rose-200">
+										Esta compra tem {parcelasSerie.length} parcelas ({moeda(parcelasSerie.reduce((s, p) => s + p.valor, 0))})
+									</p>
+									<p className="text-[11px] text-rose-700/80 dark:text-rose-300/80 mt-0.5">
+										Escolha o que deseja excluir (esta ação não pode ser desfeita):
+									</p>
+								</div>
+								<div className="flex flex-col gap-2">
+									<button
+										type="button"
+										disabled={salvando}
+										onClick={() => executarExclusao(parcelasSerie.map((p) => p.id))}
+										className="w-full px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer">
+										{salvando && <Loader2 size={13} className="animate-spin" />}
+										<Trash2 size={13} /> Excluir toda a compra ({parcelasSerie.length} parcelas)
+									</button>
+									{(() => {
+										const emAberto = parcelasSerie.filter((p) => !p.paga);
+										if (emAberto.length > 0 && emAberto.length < parcelasSerie.length) {
+											return (
+												<button
+													type="button"
+													disabled={salvando}
+													onClick={() => executarExclusao(emAberto.map((p) => p.id))}
+													className="w-full px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 text-rose-700 dark:text-rose-300 text-xs font-bold cursor-pointer">
+													Excluir só as em aberto ({emAberto.length} parcelas · {moeda(emAberto.reduce((s, p) => s + p.valor, 0))})
+												</button>
+											);
+										}
+										return null;
+									})()}
+									<div className="flex gap-2">
+										<button
+											type="button"
+											disabled={salvando}
+											onClick={() => executarExclusao([original.id])}
+											className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer">
+											Só esta parcela ({moeda(Number(original.valor))})
+										</button>
+										<button
+											type="button"
+											disabled={salvando}
+											onClick={() => setConfirmandoExclusao(false)}
+											className="px-3 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+											Cancelar
+										</button>
+									</div>
+								</div>
+							</div>
+						)}
+
 						<div className="flex items-center justify-between gap-2 pt-1">
 							<button
 								onClick={excluir}
