@@ -161,7 +161,7 @@ export default function Devedores() {
 					buscarTodasPaginas<any>((de, ate) =>
 						supabase
 							.from("transacoes")
-							.select("*, cartoes(id, nome, cor_hex), contas_bancarias(id, nome, instituicao)")
+							.select("*, cartoes(id, nome, cor_hex), contas_bancarias(id, nome, instituicao), categorias(id, nome, cor_hex)")
 							.eq("usuario_id", user.id)
 							.or("terceiro.eq.true,observacao.ilike.%is_split%,observacao.ilike.%parceria_credor_id%")
 							.order("data", { ascending: false })
@@ -1877,6 +1877,15 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 																	}`}>
 																	{vocePagou ? (quitado ? "recebido" : "te devem") : quitado ? "você pagou" : "você deve"}
 																</span>
+																{d.categorias?.nome && (
+																	<span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[9.5px] font-bold">
+																		<span
+																			className="w-1.5 h-1.5 rounded-full shrink-0"
+																			style={{ backgroundColor: d.categorias.cor_hex || "#6366f1" }}
+																		/>
+																		{d.categorias.nome}
+																	</span>
+																)}
 															</h4>
 															<p className="text-[11px] text-slate-500 dark:text-slate-400">
 																{new Date(d.data + "T12:00:00").toLocaleDateString("pt-BR")}

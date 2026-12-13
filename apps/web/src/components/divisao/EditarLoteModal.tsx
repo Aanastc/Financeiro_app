@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { CalendarClock, Layers, Loader2, ShieldQuestion, X } from "lucide-react";
+import { CalendarClock, Layers, Loader2, ShieldQuestion, Tag, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { hojeISO } from "../../../../../packages/utils/datas";
-import { definirOpcionalEmLote, dividirEmParcelas, mudarVencimentoEmLote, parcelarEmLote, somarMeses, type ResultadoLote } from "../../lib/loteDivisao";
+import { definirCategoriaEmLote, definirOpcionalEmLote, dividirEmParcelas, mudarVencimentoEmLote, parcelarEmLote, somarMeses, type ResultadoLote } from "../../lib/loteDivisao";
+import SeletorCategoria from "../SeletorCategoria";
 
-type Acao = "parcelar" | "vencimento" | "opcional";
+type Acao = "parcelar" | "vencimento" | "opcional" | "categoria";
 
 interface Props {
 	/** Lançamentos a editar juntos (null = fechado) */
@@ -23,6 +24,7 @@ export default function EditarLoteModal({ itens, titulo, onClose, onSalvo }: Pro
 	const [parcelas, setParcelas] = useState(6);
 	const [data, setData] = useState(hojeISO());
 	const [opcional, setOpcional] = useState(true);
+	const [categoriaId, setCategoriaId] = useState("");
 	const [salvando, setSalvando] = useState(false);
 	const [resultado, setResultado] = useState<ResultadoLote | null>(null);
 
@@ -31,6 +33,7 @@ export default function EditarLoteModal({ itens, titulo, onClose, onSalvo }: Pro
 		setResultado(null);
 		setAcao("parcelar");
 		setData(hojeISO());
+		setCategoriaId("");
 	}, [itens]);
 
 	const total = useMemo(() => (itens || []).reduce((s, t) => s + (Number(t.valor) || 0), 0), [itens]);
@@ -41,16 +44,26 @@ export default function EditarLoteModal({ itens, titulo, onClose, onSalvo }: Pro
 			? `${parcelas}x de ~${moeda(dividirEmParcelas(total, parcelas)[0])} (somando os ${itens.length} itens), de ${dataBR(data)} a ${dataBR(somarMeses(data, parcelas - 1))}.`
 			: acao === "vencimento"
 				? `Os ${itens.length} itens passam a vencer em ${dataBR(data)}.`
-				: `Os ${itens.length} itens ficam ${opcional ? "opcionais (a pessoa pode aceitar ou recusar)" : "obrigatórios"}.`;
+				: acao === "categoria"
+					? categoriaId
+						? `Os ${itens.length} itens receberão a categoria selecionada.`
+						: `Os ${itens.length} itens ficarão sem categoria.`
+					: `Os ${itens.length} itens ficam ${opcional ? "opcionais (a pessoa pode aceitar ou recusar)" : "obrigatórios"}.`;
 
 	const salvar = async () => {
 		const ids = itens.map((t) => t.id);
 		if (acao === "parcelar" && !(parcelas >= 2 && parcelas <= 48)) return toast.error("Escolha de 2 a 48 parcelas.");
-		if (acao !== "opcional" && !data) return toast.error("Informe a data.");
+		if ((acao === "parcelar" || acao === "vencimento") && !data) return toast.error("Informe a data.");
 		setSalvando(true);
 		try {
 			const r =
-				acao === "parcelar" ? await parcelarEmLote(ids, parcelas, data) : acao === "vencimento" ? await mudarVencimentoEmLote(ids, data) : await definirOpcionalEmLote(ids, opcional);
+				acao === "parcelar"
+					? await parcelarEmLote(ids, parcelas, data)
+					: acao === "vencimento"
+						? await mudarVencimentoEmLote(ids, data)
+						: acao === "categoria"
+							? await definirCategoriaEmLote(ids, categoriaId || null)
+							: await definirOpcionalEmLote(ids, opcional);
 			setResultado(r);
 			if (r.alterados > 0) {
 				toast.success(`${r.alterados} item(ns) atualizado(s).`);
@@ -67,7 +80,8 @@ export default function EditarLoteModal({ itens, titulo, onClose, onSalvo }: Pro
 
 	const opcoes: { id: Acao; rotulo: string; icone: ReactNode }[] = [
 		{ id: "parcelar", rotulo: "Parcelar", icone: <Layers size={15} /> },
-		{ id: "vencimento", rotulo: "Mudar vencimento", icone: <CalendarClock size={15} /> },
+		{ id: "vencimento", rotulo: "Vencimento", icone: <CalendarClock size={15} /> },
+		{ id: "categoria", rotulo: "Categoria", icone: <Tag size={15} /> },
 		{ id: "opcional", rotulo: "Opcional", icone: <ShieldQuestion size={15} /> },
 	];
 	const campo =
@@ -95,7 +109,7 @@ export default function EditarLoteModal({ itens, titulo, onClose, onSalvo }: Pro
 					</button>
 				</div>
 
-				<div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
+				<div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
 					{opcoes.map((o) => (
 						<button
 							key={o.id}
@@ -128,6 +142,18 @@ export default function EditarLoteModal({ itens, titulo, onClose, onSalvo }: Pro
 						<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Novo vencimento</span>
 						<input type="date" value={data} onChange={(e) => setData(e.target.value)} className={campo} />
 					</label>
+				)}
+				{acao === "categoria" && (
+					<div className="space-y-1">
+						<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Categoria</span>
+						<SeletorCategoria
+							tipo="DESPESA"
+							value={categoriaId}
+							onChange={setCategoriaId}
+							textoVazio="Sem categoria (Outros)"
+							className={campo}
+						/>
+					</div>
 				)}
 				{acao === "opcional" && (
 					<div className="grid grid-cols-2 gap-2">

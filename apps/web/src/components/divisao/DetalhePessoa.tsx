@@ -111,7 +111,7 @@ export default function DetalhePessoa({
 						{i.direcao === "RECEBER" ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
 					</span>
 					<div className="min-w-0 flex-1">
-						<div className="flex items-center gap-1.5 min-w-0">
+						<div className="flex items-center gap-1.5 min-w-0 flex-wrap">
 							<span
 								title={i.descricao}
 								className={`text-[13px] font-bold truncate ${
@@ -119,6 +119,15 @@ export default function DetalhePessoa({
 								}`}>
 								{i.descricao}
 							</span>
+							{i.categoriaNome && (
+								<span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[9.5px] font-bold">
+									<span
+										className="w-1.5 h-1.5 rounded-full shrink-0"
+										style={{ backgroundColor: i.categoriaCor || "#6366f1" }}
+									/>
+									{i.categoriaNome}
+								</span>
+							)}
 						</div>
 						<p className="text-[11px] text-slate-500 dark:text-slate-400">
 							{dataBR(i.data)} · {i.direcao === "RECEBER" ? `${primeiro} te deve` : "você deve"}

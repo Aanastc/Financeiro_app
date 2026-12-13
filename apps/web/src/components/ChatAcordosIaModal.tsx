@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { aiService } from "../../../../packages/services/ai.service";
+import SeletorCategoria from "./SeletorCategoria";
 import { supabase } from "../../../../packages/services/supabase";
 import { notificarDivisaoPorEmail } from "../../../../packages/services/convite.service";
 import { notificacoesService } from "../../../../packages/services/notificacoes.service";
@@ -83,6 +84,8 @@ interface Rascunho {
 	formaPagamento?: "CARTAO" | "PIX";
 	/** Observação livre do lançamento (vai para todos os lançamentos gerados) */
 	nota?: string | null;
+	/** Categoria opcional aplicada a todos os lançamentos gerados */
+	categoriaId?: string;
 	/** Pix/débito: até quando a outra pessoa deve te pagar (AAAA-MM-DD). Vazio = no dia da compra */
 	prazoPix?: string | null;
 	/** Lançamento do extrato que é esta compra (Pix/débito já importado) */
@@ -1665,6 +1668,7 @@ Regras:
 					tipo: "DESPESA",
 					valor: l.valor,
 					data: l.data,
+					categoria_id: r.categoriaId || null,
 					status: l.pago || quitadoPorCompensacao || l.data <= hoje ? "confirmada" : "pendente",
 				};
 				if (sentidoDevo) {
@@ -2081,6 +2085,20 @@ Regras:
 								: "A parte de " + primeiroNome + " entra nos seus gastos até ser paga."}
 						</p>
 					)}
+				</div>
+
+				<div className="space-y-1">
+					<span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+						Categoria <span className="normal-case font-semibold">(opcional)</span>
+					</span>
+					<SeletorCategoria
+						usuarioId={userId}
+						tipo="DESPESA"
+						value={r.categoriaId || ""}
+						onChange={(v) => setRascunho((prev) => ({ ...prev, categoriaId: v }))}
+						textoVazio="Sem categoria (Outros)"
+						className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-purple-500"
+					/>
 				</div>
 
 				<label className="block space-y-1">

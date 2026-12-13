@@ -175,3 +175,14 @@ export async function definirOpcionalEmLote(ids: string[], opcional: boolean): P
 	}
 	return resultado;
 }
+
+/** Define (ou limpa) a categoria de todos os itens selecionados. Não afeta saldo nem fatura. */
+export async function definirCategoriaEmLote(ids: string[], categoriaId: string | null): Promise<ResultadoLote> {
+	const resultado: ResultadoLote = { alterados: 0, ignorados: [] };
+	for (const t of await linhasAtuais(ids)) {
+		const { error } = await supabase.from("transacoes").update({ categoria_id: categoriaId || null }).eq("id", t.id);
+		if (error) resultado.ignorados.push({ descricao: nomeDe(t), motivo: "erro ao salvar" });
+		else resultado.alterados++;
+	}
+	return resultado;
+}

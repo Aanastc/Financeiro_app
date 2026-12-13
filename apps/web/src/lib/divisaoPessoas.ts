@@ -44,6 +44,9 @@ export interface ItemPessoa {
 	abatido: number;
 	abatidoDe: { descricao: string; data: string; valor: number; autor: string | null }[];
 	grupo?: string;
+	/** Nome e cor da categoria do lançamento */
+	categoriaNome?: string;
+	categoriaCor?: string | null;
 	/** Observação escrita no lançamento */
 	nota?: string;
 	/** Lançado por outra pessoa e compartilhado comigo (somente leitura na edição, mas pode pagar / aceitar) */
@@ -164,6 +167,8 @@ export function montarPessoas(
 				abatido,
 				abatidoDe,
 				grupo: meta.grupo_nome,
+				categoriaNome: t.categorias?.nome || undefined,
+				categoriaCor: t.categorias?.cor_hex || null,
 				nota: typeof meta.nota === "string" && meta.nota.trim() ? meta.nota.trim() : undefined,
 				raw: t,
 			});
@@ -195,6 +200,8 @@ export function montarPessoas(
 				abatido,
 				abatidoDe,
 				grupo: meta.grupo_nome,
+				categoriaNome: t.categorias?.nome || undefined,
+				categoriaCor: t.categorias?.cor_hex || null,
 				nota: typeof meta.nota === "string" && meta.nota.trim() ? meta.nota.trim() : undefined,
 				raw: t,
 			});

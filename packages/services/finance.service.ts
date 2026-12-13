@@ -2338,7 +2338,7 @@ export const financeService = {
     // Busca TODOS os gastos marcados como terceiro = true (pagos e não pagos) para manter histórico
     const { data, error } = await supabase
       .from("transacoes")
-      .select("*, contatos(*)")
+      .select("*, contatos(*), categorias(id, nome, cor_hex)")
       .eq("usuario_id", usuario_id)
       .eq("terceiro", true)
       .order("data", { ascending: false });
