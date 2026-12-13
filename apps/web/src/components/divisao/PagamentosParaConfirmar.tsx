@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Check, HandCoins, Loader2, X } from "lucide-react";
+import { Check, CheckCheck, HandCoins, Loader2, X } from "lucide-react";
 
 const moeda = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const lerMeta = (obs?: string | null): Record<string, any> => {
@@ -24,6 +24,8 @@ interface Props {
 	devedores: any[];
 	/** Abre o registro do recebimento (conta, data) já com o valor avisado */
 	onConfirmar: (p: PagamentoInformado) => void;
+	/** Confirma vários (ou todos) pagamentos avisados de uma vez */
+	onConfirmarTodos?: (lista: PagamentoInformado[]) => void;
 	onNaoRecebi: (p: PagamentoInformado) => Promise<void>;
 }
 
@@ -32,7 +34,7 @@ interface Props {
  * "Paguei" e que ainda espera você confirmar. Confirmar registra o recebimento
  * (entrada na conta + baixa no item); "Não recebi" devolve o item para em aberto.
  */
-export default function PagamentosParaConfirmar({ devedores, onConfirmar, onNaoRecebi }: Props) {
+export default function PagamentosParaConfirmar({ devedores, onConfirmar, onConfirmarTodos, onNaoRecebi }: Props) {
 	const [recusando, setRecusando] = useState<string | null>(null);
 
 	const pendentes = useMemo(() => {
@@ -58,19 +60,62 @@ export default function PagamentosParaConfirmar({ devedores, onConfirmar, onNaoR
 		return lista.sort((a, b) => String(a.item.data).localeCompare(String(b.item.data)));
 	}, [devedores]);
 
+	const { totalGeral, porPessoa } = useMemo(() => {
+		const mapa = new Map<string, { contato: { id: string; nome: string }; itens: PagamentoInformado[]; total: number }>();
+		let soma = 0;
+		for (const p of pendentes) {
+			soma += p.valor;
+			const cur = mapa.get(p.contato.id) || { contato: p.contato, itens: [], total: 0 };
+			cur.itens.push(p);
+			cur.total = Math.round((cur.total + p.valor) * 100) / 100;
+			mapa.set(p.contato.id, cur);
+		}
+		return {
+			totalGeral: Math.round(soma * 100) / 100,
+			porPessoa: Array.from(mapa.values()),
+		};
+	}, [pendentes]);
+
 	if (pendentes.length === 0) return null;
 
 	return (
 		<section className="rounded-3xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 p-4 sm:p-5 space-y-3">
-			<header className="flex items-center gap-2">
-				<HandCoins size={18} className="text-amber-600 dark:text-amber-400" />
-				<h2 className="text-sm font-black text-amber-900 dark:text-amber-100">
-					Pagamentos para confirmar ({pendentes.length})
-				</h2>
+			<header className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+				<div className="flex items-center gap-2">
+					<HandCoins size={18} className="text-amber-600 dark:text-amber-400 shrink-0" />
+					<h2 className="text-sm font-black text-amber-900 dark:text-amber-100">
+						Pagamentos para confirmar ({pendentes.length})
+					</h2>
+				</div>
+				{pendentes.length > 1 && onConfirmarTodos && (
+					<button
+						type="button"
+						onClick={() => onConfirmarTodos(pendentes)}
+						className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer shrink-0">
+						<CheckCheck size={15} />
+						Aceitar todos ({pendentes.length} · {moeda(totalGeral)})
+					</button>
+				)}
 			</header>
 			<p className="text-xs text-amber-800/80 dark:text-amber-200/80">
-				A pessoa avisou que pagou. Confira na sua conta: ao confirmar, o recebimento é registrado e o item sai do em aberto.
+				A pessoa avisou que pagou. Confira na sua conta: você pode aceitar todos de uma vez ou confirmar um por um.
 			</p>
+			{porPessoa.length > 1 && onConfirmarTodos && (
+				<div className="flex flex-wrap gap-2">
+					{porPessoa
+						.filter((g) => g.itens.length > 1)
+						.map((g) => (
+							<button
+								key={g.contato.id}
+								type="button"
+								onClick={() => onConfirmarTodos(g.itens)}
+								className="px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer">
+								<CheckCheck size={13} />
+								Aceitar todos de {g.contato.nome.split(" ")[0]} ({g.itens.length} · {moeda(g.total)})
+							</button>
+						))}
+				</div>
+			)}
 			<ul className="divide-y divide-amber-200/70 dark:divide-amber-900/40">
 				{pendentes.map((p) => (
 					<li key={p.item.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">

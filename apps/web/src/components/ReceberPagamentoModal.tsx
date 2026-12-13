@@ -6,6 +6,12 @@ import { supabase } from "../../../../packages/services/supabase";
 import { recebimentosDivisaoService } from "../../../../packages/services/recebimentos-divisao.service";
 import { hojeISO } from "../../../../packages/utils/datas";
 
+export interface LoteRecebimento {
+	contato: { id: string; nome: string };
+	itemIds: string[];
+	valorSugerido: number;
+}
+
 interface Props {
 	isOpen: boolean;
 	onClose: () => void;
@@ -15,6 +21,8 @@ interface Props {
 	/** Restringe a itens específicos (ex.: pagamento de um item só) */
 	itemIds?: string[];
 	valorSugerido?: number;
+	/** Confirmação em lote de várias pessoas de uma vez */
+	lotes?: LoteRecebimento[];
 }
 
 const CHAVE_ULTIMA_CONTA = "finance_ultima_conta_recebimento";
@@ -30,7 +38,7 @@ const lerValor = (t: string) => {
  * A conta é obrigatória: é ela que permite reconhecer o Pix quando o extrato
  * for importado (sem lançar em dobro).
  */
-export default function ReceberPagamentoModal({ isOpen, onClose, onSuccess, userId, contato, itemIds, valorSugerido }: Props) {
+export default function ReceberPagamentoModal({ isOpen, onClose, onSuccess, userId, contato, itemIds, valorSugerido, lotes }: Props) {
 	const [contas, setContas] = useState<{ id: string; nome: string; instituicao?: string | null }[]>([]);
 	const [contaId, setContaId] = useState("");
 	const [valor, setValor] = useState("");
@@ -38,8 +46,16 @@ export default function ReceberPagamentoModal({ isOpen, onClose, onSuccess, user
 	const [totais, setTotais] = useState<{ total: number; vencido: number } | null>(null);
 	const [salvando, setSalvando] = useState(false);
 
+	const modoLoteMultiplo = Boolean(lotes && lotes.length > 1);
+	const totalLotes = modoLoteMultiplo
+		? Math.round((lotes || []).reduce((s, l) => s + Number(l.valorSugerido || 0), 0) * 100) / 100
+		: 0;
+	const totalItensLotes = modoLoteMultiplo
+		? (lotes || []).reduce((s, l) => s + l.itemIds.length, 0)
+		: 0;
+
 	useEffect(() => {
-		if (!isOpen || !contato) return;
+		if (!isOpen || (!contato && !modoLoteMultiplo)) return;
 		setData(hojeISO());
 		setValor(valorSugerido ? valorSugerido.toFixed(2).replace(".", ",") : "");
 		supabase
@@ -58,7 +74,7 @@ export default function ReceberPagamentoModal({ isOpen, onClose, onSuccess, user
 				}
 				setContaId(ativas.find((c: any) => c.id === ultima)?.id || (ativas.length === 1 ? ativas[0].id : ""));
 			});
-		if (!itemIds) {
+		if (!itemIds && !modoLoteMultiplo && contato) {
 			recebimentosDivisaoService.totaisEmAberto(userId, contato.id, hojeISO()).then((t) => {
 				setTotais(t);
 				if (!valorSugerido) setValor((t.vencido > 0 ? t.vencido : t.total).toFixed(2).replace(".", ","));
@@ -66,7 +82,7 @@ export default function ReceberPagamentoModal({ isOpen, onClose, onSuccess, user
 		} else {
 			setTotais(null);
 		}
-	}, [isOpen, contato?.id]);
+	}, [isOpen, contato?.id, valorSugerido, modoLoteMultiplo]);
 
 	// Fecha com Esc
 	useEffect(() => {
@@ -78,12 +94,47 @@ export default function ReceberPagamentoModal({ isOpen, onClose, onSuccess, user
 		return () => window.removeEventListener("keydown", aoTeclar);
 	}, [isOpen, salvando, onClose]);
 
-	if (!isOpen || !contato) return null;
+	if (!isOpen || (!contato && !modoLoteMultiplo)) return null;
 
 	const confirmar = async () => {
+		if (!contaId) return toast.error("Escolha em qual conta o dinheiro entrou.");
+
+		if (modoLoteMultiplo && lotes) {
+			setSalvando(true);
+			try {
+				let totalAtualizados = 0;
+				for (const lote of lotes) {
+					const r = await recebimentosDivisaoService.registrarRecebimento(userId, {
+						contatoId: lote.contato.id,
+						contatoNome: lote.contato.nome,
+						valor: lote.valorSugerido,
+						data,
+						contaId,
+						origem: "manual",
+						itemIds: lote.itemIds,
+					});
+					totalAtualizados += r.itensAtualizados;
+				}
+				try {
+					localStorage.setItem(CHAVE_ULTIMA_CONTA, contaId);
+				} catch {
+					/* sem armazenamento local */
+				}
+				toast.success(`Recebidos ${moeda(totalLotes)} — ${totalAtualizados} item(ns) confirmados.`);
+				onSuccess();
+				onClose();
+			} catch (e) {
+				console.error(e);
+				toast.error("Não foi possível registrar todos os recebimentos.");
+			} finally {
+				setSalvando(false);
+			}
+			return;
+		}
+
+		if (!contato) return;
 		const v = lerValor(valor);
 		if (!(v > 0)) return toast.error("Informe o valor recebido.");
-		if (!contaId) return toast.error("Escolha em qual conta o dinheiro entrou.");
 		if (totais && v > totais.total + 0.005) {
 			return toast.error(`O valor passa do que ${contato.nome.split(" ")[0]} deve (${moeda(totais.total)}).`);
 		}
@@ -146,9 +197,13 @@ export default function ReceberPagamentoModal({ isOpen, onClose, onSuccess, user
 						</div>
 						<div>
 							<h3 id="titulo-receber" className="font-black text-base text-slate-800 dark:text-slate-100">
-								Receber pagamento
+								{modoLoteMultiplo ? "Confirmar todos os recebimentos" : "Receber pagamento"}
 							</h3>
-							<p className="text-xs text-slate-500 dark:text-slate-400">de {contato.nome}</p>
+							<p className="text-xs text-slate-500 dark:text-slate-400">
+								{modoLoteMultiplo
+									? `${totalItensLotes} itens de ${lotes?.length} pessoas`
+									: `de ${contato?.nome}${itemIds && itemIds.length > 1 ? ` · ${itemIds.length} itens` : ""}`}
+							</p>
 						</div>
 					</div>
 					<button onClick={onClose} aria-label="Fechar" className="p-2 rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">
@@ -175,16 +230,40 @@ export default function ReceberPagamentoModal({ isOpen, onClose, onSuccess, user
 					</div>
 				)}
 
-				<div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-3">
-					<label className="space-y-1">
-						<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Valor recebido</span>
-						<InputMoeda value={valor} onChange={(v) => setValor(v)} className={campo} autoFocus />
-					</label>
-					<label className="space-y-1">
-						<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Data</span>
-						<input type="date" value={data} onChange={(e) => setData(e.target.value)} className={campo} />
-					</label>
-				</div>
+				{modoLoteMultiplo && lotes ? (
+					<div className="space-y-3">
+						<div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 divide-y divide-slate-200/70 dark:divide-slate-700/60">
+							{lotes.map((l) => (
+								<div key={l.contato.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+									<div className="min-w-0">
+										<p className="font-bold text-slate-800 dark:text-slate-100 truncate">{l.contato.nome}</p>
+										<p className="text-[11px] text-slate-500 dark:text-slate-400">{l.itemIds.length} item(ns)</p>
+									</div>
+									<span className="font-black tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">{moeda(l.valorSugerido)}</span>
+								</div>
+							))}
+							<div className="px-3.5 py-2.5 flex items-center justify-between text-xs bg-emerald-50/60 dark:bg-emerald-950/20 rounded-b-2xl">
+								<span className="font-black uppercase text-slate-600 dark:text-slate-300">Total</span>
+								<span className="text-sm font-black tabular-nums text-emerald-700 dark:text-emerald-300">{moeda(totalLotes)}</span>
+							</div>
+						</div>
+						<label className="block space-y-1">
+							<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Data do recebimento</span>
+							<input type="date" value={data} onChange={(e) => setData(e.target.value)} className={campo} />
+						</label>
+					</div>
+				) : (
+					<div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-3">
+						<label className="space-y-1">
+							<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Valor recebido</span>
+							<InputMoeda value={valor} onChange={(v) => setValor(v)} className={campo} autoFocus />
+						</label>
+						<label className="space-y-1">
+							<span className="text-xs font-bold text-slate-600 dark:text-slate-300">Data</span>
+							<input type="date" value={data} onChange={(e) => setData(e.target.value)} className={campo} />
+						</label>
+					</div>
+				)}
 
 				<label className="block space-y-1">
 					<span className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">

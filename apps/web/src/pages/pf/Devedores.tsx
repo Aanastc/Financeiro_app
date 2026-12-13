@@ -106,10 +106,16 @@ export default function Devedores() {
 	const compensandoRef = useRef(false);
 	// Edição em lote (ex.: todas as compras de um vencimento)
 	const [loteEdicao, setLoteEdicao] = useState<{ itens: any[]; titulo: string } | null>(null);
-	// confirmandoAvisoId: o recebimento confirma um "Paguei" avisado pela outra pessoa
+	// confirmandoAvisoIds: o recebimento confirma um ou mais "Paguei" avisados pela outra pessoa
 	// "Paguei R$ X a fulano": um valor espalhado pelos itens que você deve (próprios ou compartilhados)
 	const [pagandoPessoa, setPagandoPessoa] = useState<{ contato: { id: string; nome: string }; itens: ItemPessoa[] } | null>(null);
-	const [receberDe, setReceberDe] = useState<{ contato: { id: string; nome: string }; itemIds?: string[]; valorSugerido?: number; confirmandoAvisoId?: string } | null>(null);
+	const [receberDe, setReceberDe] = useState<{
+		contato: { id: string; nome: string };
+		itemIds?: string[];
+		valorSugerido?: number;
+		confirmandoAvisoIds?: string[];
+		lotes?: { contato: { id: string; nome: string }; itemIds: string[]; valorSugerido: number }[];
+	} | null>(null);
 	const [initialGrupoIdForSplit, setInitialGrupoIdForSplit] = useState<
 		string | null
 	>(null);
@@ -857,8 +863,34 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 			<PagamentosParaConfirmar
 				devedores={devedores}
 				onConfirmar={(p) =>
-					setReceberDe({ contato: p.contato, itemIds: [p.item.id], valorSugerido: p.valor, confirmandoAvisoId: p.item.id })
+					setReceberDe({ contato: p.contato, itemIds: [p.item.id], valorSugerido: p.valor, confirmandoAvisoIds: [p.item.id] })
 				}
+				onConfirmarTodos={(lista) => {
+					if (lista.length === 0) return;
+					const porContato = new Map<string, { contato: { id: string; nome: string }; itemIds: string[]; valorSugerido: number }>();
+					for (const p of lista) {
+						const cur = porContato.get(p.contato.id) || { contato: p.contato, itemIds: [], valorSugerido: 0 };
+						cur.itemIds.push(p.item.id);
+						cur.valorSugerido = Math.round((cur.valorSugerido + p.valor) * 100) / 100;
+						porContato.set(p.contato.id, cur);
+					}
+					const lotes = Array.from(porContato.values());
+					const avisoIds = lista.map((p) => p.item.id);
+					if (lotes.length === 1) {
+						setReceberDe({
+							contato: lotes[0].contato,
+							itemIds: lotes[0].itemIds,
+							valorSugerido: lotes[0].valorSugerido,
+							confirmandoAvisoIds: avisoIds,
+						});
+					} else {
+						setReceberDe({
+							contato: lotes[0].contato,
+							lotes,
+							confirmandoAvisoIds: avisoIds,
+						});
+					}
+				}}
 				onNaoRecebi={async (p) => {
 					const r = await conviteService.responderPagamentoInformado(p.item.id, false);
 					if (!r.ok) {
@@ -2283,9 +2315,10 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 				isOpen={Boolean(receberDe)}
 				onClose={() => setReceberDe(null)}
 				onSuccess={async () => {
-					// Recebimento registrado a partir de um "Paguei": tira o aviso pendente e avisa a outra pessoa
-					if (receberDe?.confirmandoAvisoId) {
-						await conviteService.responderPagamentoInformado(receberDe.confirmandoAvisoId, true);
+					// Recebimento registrado a partir de um ou mais "Paguei": tira os avisos pendentes e avisa a outra pessoa
+					const ids = receberDe?.confirmandoAvisoIds || [];
+					if (ids.length) {
+						await Promise.all(ids.map((id) => conviteService.responderPagamentoInformado(id, true)));
 					}
 					loadAllData();
 				}}
@@ -2293,6 +2326,7 @@ Valores, datas e pagamentos continuam iguais.`)) return;
 				contato={receberDe?.contato || null}
 				itemIds={receberDe?.itemIds}
 				valorSugerido={receberDe?.valorSugerido}
+				lotes={receberDe?.lotes}
 			/>
 
 			{/* 5. Modal de Chat IA de Acordos */}
