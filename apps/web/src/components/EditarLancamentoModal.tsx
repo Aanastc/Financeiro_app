@@ -5,7 +5,7 @@ import { Loader2, Pencil, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { supabase } from "../../../../packages/services/supabase";
 import type { Grupo } from "../../../../packages/services/despesas-compartilhadas.service";
-import { contatoNaDescricao, recebimentosDivisaoService } from "../../../../packages/services/recebimentos-divisao.service";
+import { ajustarPagamentosParaValor, contatoNaDescricao, recebimentosDivisaoService } from "../../../../packages/services/recebimentos-divisao.service";
 import { assinaturasService } from "../../../../packages/services/assinaturas.service";
 import { financeService } from "../../../../packages/services/finance.service";
 import { notificacoesService } from "../../../../packages/services/notificacoes.service";
@@ -308,7 +308,9 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 
 	if (!transacaoId) return null;
 
-	const jaPago = Number(meta?.valor_pago) || 0;
+	const jaPago = original?.terceiro_pago
+		? Number(original.valor) || 0
+		: Math.min(Number(original?.valor) || 0, Number(meta?.valor_pago) || 0);
 	const temPagamento = jaPago > 0 || Boolean(original?.terceiro_pago);
 	const totalNum = lerValor(total);
 
@@ -451,7 +453,6 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				if (novoMeta.descricao_original) novoMeta.descricao_original = novaDescricao.replace(/\s*\(\d+\/\d+\)\s*$/, "");
 				if (Math.abs((Number(novoMeta.valor_total) || 0) - valorAntigo) < 0.005) novoMeta.valor_total = novoValor;
 			}
-			if (tipoCategoria) update.categoria_id = categoriaId || null;
 			// Onde foi pago (só troca conta por conta e cartão por cartão)
 			if (original.conta_id && contaId && contaId !== original.conta_id) update.conta_id = contaId;
 			if (original.cartao_id && cartaoId && cartaoId !== original.cartao_id) update.cartao_id = cartaoId;
@@ -479,8 +480,19 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 			}
 		}
 
-		if (jaPago > update.valor + 0.005) {
-			return toast.error(`Já foram pagos/abatidos ${moeda(jaPago)}. O valor não pode ficar menor que isso.`);
+		if (tipoCategoria) update.categoria_id = categoriaId || null;
+
+		const excedentePago = jaPago > update.valor + 0.005 ? centavos(jaPago - update.valor) : 0;
+		if (excedentePago > 0) {
+			// Reduziu o valor abaixo do que já foi pago: limita o pago deste item ao novo valor
+			// e realoca o excedente para outros itens em aberto ou cria devolução (troco).
+			novoMeta = novoMeta || {};
+			novoMeta.valor_pago = centavos(update.valor);
+			novoMeta.total = true;
+			if (Array.isArray(novoMeta.pagamentos)) {
+				novoMeta.pagamentos = ajustarPagamentosParaValor(novoMeta.pagamentos, update.valor);
+			}
+			update.terceiro_pago = true;
 		}
 		const notaLimpa = nota.trim();
 		if (novoMeta) {
@@ -490,7 +502,7 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 			update.observacao = notaLimpa || null;
 		}
 		if (novoMeta) {
-			if (jaPago > 0) novoMeta.total = jaPago >= update.valor - 0.005;
+			if (jaPago > 0 && excedentePago === 0) novoMeta.total = jaPago >= update.valor - 0.005;
 			update.observacao = JSON.stringify(novoMeta);
 		}
 		if (jaPago > 0 && update.terceiro_pago === undefined) update.terceiro_pago = jaPago >= update.valor - 0.005;
@@ -529,6 +541,31 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				}
 				if (r.aplicado > 0) toast.success(`${moeda(r.aplicado)} abatido${r.sobra > 0.009 ? ` (sobrou ${moeda(r.sobra)})` : ""}.`);
 			}
+			// Realoca o que já havia sido pago a mais para outros itens em aberto ou cria devolução (troco)
+			let mensagemRealocacao = "";
+			if (excedentePago > 0 && (original.terceiro || meta?.parceria_credor_id)) {
+				const r = await recebimentosDivisaoService.realocarExcedenteEdicao(
+					original.usuario_id,
+					original,
+					excedentePago,
+					novoMeta,
+				);
+				const idsDev = r.devolucoes.map((d) => d.transacaoId).filter(Boolean) as string[];
+				if (idsDev.length > 0) notificacoesService.avisarDivisaoVinculados(idsDev);
+				const partes: string[] = [];
+				if (r.realocado > 0) {
+					partes.push(`${moeda(r.realocado)} pagos a mais foram abatidos em ${r.itensAbatidos} outro(s) item(ns).`);
+				}
+				for (const d of r.devolucoes) {
+					const prim = d.contatoNome.split(" ")[0];
+					partes.push(
+						d.direcao === "DEVOLVER"
+							? `Registrado ${moeda(d.valor)} de troco para você devolver a ${prim}.`
+							: `Registrado ${moeda(d.valor)} de troco para ${prim} te devolver.`,
+					);
+				}
+				mensagemRealocacao = partes.join(" ");
+			}
 			// Categoria Assinaturas: marca o mês como pago e aprende o nome do banco
 			if (modo === "SIMPLES" && assinaturaId && assinaturaId !== assinaturaInicial) {
 				await assinaturasService
@@ -541,7 +578,11 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 					})
 					.catch((e) => console.warn("Não consegui ligar à assinatura:", e));
 			}
-			toast.success("Lançamento atualizado.");
+			if (mensagemRealocacao) {
+				toast.success(`Lançamento atualizado. ${mensagemRealocacao}`, { duration: 6500 });
+			} else {
+				toast.success("Lançamento atualizado.");
+			}
 			onSalvo();
 			onClose();
 		} catch (e) {
@@ -801,7 +842,7 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 							/>
 						</label>
 
-						{tipoCategoria && modo === "SIMPLES" && (
+						{tipoCategoria && (
 							<label className="block space-y-1">
 								<span className={rotulo}>Categoria</span>
 								<SeletorCategoria tipo={tipoCategoria} value={categoriaId} onChange={setCategoriaId} className={campo} />
@@ -936,11 +977,17 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 								)}
 							</div>
 						)}
-						{jaPago > 0 && (
-							<p className="text-xs text-slate-500 dark:text-slate-400">
-								Já pago/abatido: <strong>{moeda(jaPago)}</strong> — falta {moeda(Math.max(0, valorFinal - jaPago))}.
-							</p>
-						)}
+						{jaPago > 0 &&
+							(jaPago > valorFinal + 0.005 ? (
+								<div className="rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+									Já foram pagos/abatidos <strong>{moeda(jaPago)}</strong>. Ao salvar, a diferença de{" "}
+									<strong>{moeda(centavos(jaPago - valorFinal))}</strong> será abatida automaticamente de outros itens em aberto — ou registrada como troco/devolução se não houver saldo em aberto.
+								</div>
+							) : (
+								<p className="text-xs text-slate-500 dark:text-slate-400">
+									Já pago/abatido: <strong>{moeda(jaPago)}</strong> — falta {moeda(Math.max(0, centavos(valorFinal - jaPago)))}.
+								</p>
+							))}
 						{confirmandoExclusao && parcelasSerie.length > 1 && (
 							<div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/30 p-4 space-y-3">
 								<div>
