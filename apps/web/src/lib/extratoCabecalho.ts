@@ -11,9 +11,21 @@ export type SaldoDoExtrato = { data: string; saldo: number };
 const soDigitos = (s: unknown) => String(s ?? "").replace(/\D/g, "");
 
 export async function lerTextoSePlano(arquivo: File): Promise<string | null> {
-	if (!/\.(csv|txt|ofx)$/i.test(arquivo.name)) return null;
+	if (/\.(csv|txt|ofx)$/i.test(arquivo.name)) {
+		try {
+			return await arquivo.text();
+		} catch {
+			return null;
+		}
+	}
+	// Arquivos OFX sem extensão (ex.: Banco Inter ou renomeados)
+	if (/\.(pdf|png|jpe?g|webp|xlsx?|zip|rar|7z|docx?)$/i.test(arquivo.name)) return null;
 	try {
-		return await arquivo.text();
+		const amostra = await arquivo.slice(0, 2048).text();
+		if (/OFXHEADER\s*:/i.test(amostra) || /<OFX>/i.test(amostra)) {
+			return await arquivo.text();
+		}
+		return null;
 	} catch {
 		return null;
 	}

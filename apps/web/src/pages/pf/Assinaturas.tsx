@@ -8,6 +8,7 @@ import {
 	ChevronDown,
 	ChevronUp,
 	CreditCard,
+	Link2,
 	Pencil,
 	Plus,
 	Power,
@@ -15,6 +16,7 @@ import {
 	Search,
 	Sparkles,
 	Trash2,
+	UserPlus,
 	Users,
 	Wallet,
 	X,
@@ -23,6 +25,7 @@ import { supabase } from "../../../../../packages/services/supabase";
 import { financeService } from "../../../../../packages/services/finance.service";
 import {
 	assinaturasService,
+	buscarLancamentosParaAssinatura,
 	candidatoForte,
 	candidatosPagamento,
 	cobraNoMes,
@@ -160,6 +163,7 @@ interface Situacao {
 	// MINHA
 	cobrancaMes: TxExtrato | null;
 	ultimaCobranca: TxExtrato | null;
+	mesesCobrados: Set<string>;
 }
 
 export default function Assinaturas() {
@@ -251,15 +255,31 @@ export default function Assinaturas() {
 		for (const a of assinaturas) {
 			const pags = pagamentos.filter((p) => p.assinatura_id === a.id);
 			const pagoEm = (ref: string) => pags.find((p) => p.competencia.slice(0, 7) === ref) || null;
-			const s: Situacao = { pendentes: [], atrasados: [], pagoNoMes: null, proximoVenc: null, sugestao: null, cobrancaMes: null, ultimaCobranca: null };
+			const s: Situacao = {
+				pendentes: [],
+				atrasados: [],
+				pagoNoMes: null,
+				proximoVenc: null,
+				sugestao: null,
+				cobrancaMes: null,
+				ultimaCobranca: null,
+				mesesCobrados: new Set<string>(),
+			};
 			if (a.tipo === "GRUPO") {
 				// O acerto é feito no grupo (Devedores); aqui só mostra se o mês já foi lançado
 			} else if (a.tipo === "MINHA") {
-				// Pelo nome no extrato ou ligado à mão (ex.: no Importador, com a categoria Assinaturas)
+				// Pelo nome no extrato ou ligado à mão (fatura/débito/Importador)
 				const ligados = new Set(pags.map((p) => p.transacao_id).filter(Boolean) as string[]);
 				const cobrancas = extrato.filter((t) => ligados.has(t.id) || lancamentoEhDaAssinatura(a, t));
+				cobrancas.forEach((t) => s.mesesCobrados.add(t.data.slice(0, 7)));
+				pags.forEach((p) => s.mesesCobrados.add(p.competencia.slice(0, 7)));
 				s.ultimaCobranca = cobrancas[0] || null;
 				s.cobrancaMes = cobrancas.find((t) => t.data.slice(0, 7) === mesAtual) || null;
+				s.pagoNoMes = pagoEm(mesAtual);
+				if (a.ativa) {
+					const devidos = mesesDevidos(a, mesAtual);
+					s.pendentes = devidos.filter((ref) => !s.mesesCobrados.has(ref));
+				}
 			} else if (a.ativa) {
 				const devidos = mesesDevidos(a, mesAtual);
 				s.pendentes = devidos.filter((ref) => !pagoEm(ref));
@@ -274,14 +294,16 @@ export default function Assinaturas() {
 					}
 				}
 			}
-			// Próximo vencimento a partir de hoje
+			// Próximo vencimento (vigência): pula meses já pagos/vinculados ou já cobrados no extrato
 			for (let k = 0; k < 13 && a.ativa; k++) {
 				const d = new Date(`${mesAtual}-01T12:00:00`);
 				d.setMonth(d.getMonth() + k);
 				const ref = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 				if (!cobraNoMes(a, ref)) continue;
+				const jaQuitadoNoMes = Boolean(pagoEm(ref)) || (a.tipo === "MINHA" && s.mesesCobrados.has(ref));
+				if (jaQuitadoNoMes) continue;
 				const venc = vencimentoNoMes(a, ref);
-				if (venc >= hoje || (a.tipo !== "MINHA" && a.tipo !== "GRUPO" && !pagoEm(ref) && ref === mesAtual)) {
+				if (venc >= hoje || (a.tipo !== "GRUPO" && ref === mesAtual)) {
 					s.proximoVenc = venc;
 					break;
 				}
@@ -352,8 +374,14 @@ export default function Assinaturas() {
 	const confirmarSugestao = async (a: Assinatura, mesRef: string, tx: TxExtrato) => {
 		if (!userId) return;
 		try {
-			await assinaturasService.marcarPago(userId, { assinatura_id: a.id, mesRef, valor: tx.valor, pago_em: tx.data.slice(0, 10), transacao_id: tx.id });
-			toast.success(`${nomeMes(mesRef)} marcado como pago.`);
+			await assinaturasService.vincularLancamento(userId, {
+				assinatura_id: a.id,
+				transacao_id: tx.id,
+				data: `${mesRef}-${tx.data.slice(8, 10)}`,
+				valor: tx.valor,
+				descricoes: [tx.descricao],
+			});
+			toast.success(`${nomeMes(mesRef)} vinculado e vigência atualizada.`);
 			carregar();
 		} catch (e: any) {
 			toast.error(e?.message || "Não foi possível marcar.");
@@ -646,6 +674,20 @@ export default function Assinaturas() {
 									onSugestao={(mesRef, tx) => confirmarSugestao(a, mesRef, tx)}
 									onDesmarcar={desmarcar}
 									onAtualizarValor={(v) => atualizarValor(a, v)}
+									onAdicionarParticipante={
+										a.tipo === "MINHA"
+											? () =>
+													setForm({
+														tipo: "RECEBER",
+														nome: a.nome,
+														dia_vencimento: a.dia_vencimento,
+														periodicidade: a.periodicidade,
+														mes_anual: a.mes_anual,
+														vinculada_id: a.id,
+														inicio: `${mesAtual}-01`,
+													})
+											: undefined
+									}
 								/>
 							))}
 						</div>
@@ -713,6 +755,7 @@ export default function Assinaturas() {
 					extrato={extrato}
 					usados={new Set(pagamentos.map((p) => p.transacao_id).filter(Boolean) as string[])}
 					contas={contas}
+					cartoes={cartoes}
 					onFechar={() => setPagando(null)}
 					onSalvo={() => {
 						setPagando(null);
@@ -778,6 +821,7 @@ function CartaoAssinatura(props: {
 	onSugestao: (mesRef: string, tx: TxExtrato) => void;
 	onDesmarcar: (p: PagamentoAssinatura) => void;
 	onAtualizarValor: (v: number) => void;
+	onAdicionarParticipante?: () => void;
 }) {
 	const { a, s, pagamentos, rateio, vinculada, origem, grupo, lancados } = props;
 	const g = a.tipo === "GRUPO" ? contaDoGrupo(a, grupo) : null;
@@ -810,8 +854,12 @@ function CartaoAssinatura(props: {
 					? { texto: `Próximo lançamento ${ddmm(s.proximoVenc)}`, cls: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300" }
 					: { texto: "Sem lançamento previsto", cls: "bg-slate-100 text-slate-500 dark:bg-slate-800" };
 	} else if (a.tipo === "MINHA") {
-		status = s.cobrancaMes
-			? { texto: `Cobrada em ${ddmm(s.cobrancaMes.data)}`, cls: "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300" }
+		const quitadoMes = s.pagoNoMes || s.cobrancaMes;
+		status = quitadoMes
+			? {
+					texto: `Pago em ${ddmm(s.pagoNoMes?.pago_em || s.cobrancaMes!.data)}${s.proximoVenc ? ` · Próx. ${ddmm(s.proximoVenc)}` : ""}`,
+					cls: "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
+				}
 			: s.proximoVenc
 				? { texto: `Próxima cobrança ${ddmm(s.proximoVenc)}`, cls: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300" }
 				: { texto: "Sem cobrança prevista", cls: "bg-slate-100 text-slate-500 dark:bg-slate-800" };
@@ -829,7 +877,9 @@ function CartaoAssinatura(props: {
 		};
 	} else
 		status = {
-			texto: s.pagoNoMes ? `${a.tipo === "RECEBER" ? "Recebido" : "Pago"} em ${ddmm(s.pagoNoMes.pago_em)}` : "Em dia",
+			texto: s.pagoNoMes
+				? `${a.tipo === "RECEBER" ? "Recebido" : "Pago"} em ${ddmm(s.pagoNoMes.pago_em)}${s.proximoVenc ? ` · Próx. ${ddmm(s.proximoVenc)}` : ""}`
+				: "Em dia",
 			cls: "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
 		};
 
@@ -911,11 +961,26 @@ function CartaoAssinatura(props: {
 				)}
 
 				{a.tipo === "MINHA" && recebidoNoRateio > 0 && (
-					<div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/60 dark:border-emerald-500/20 px-3 py-2 text-xs">
-						<span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">Te pagam {brl(recebidoNoRateio)}</span>
-						<span className="font-black text-slate-800 dark:text-slate-100 tabular-nums">
-							Seu custo: {brl(Math.max(0, valorMensal(a) - recebidoNoRateio))}
-						</span>
+					<div className="space-y-1.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/60 dark:border-emerald-500/20 px-3 py-2 text-xs">
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+								Rateio: te pagam {brl(recebidoNoRateio)}
+							</span>
+							<span className="font-black text-slate-800 dark:text-slate-100 tabular-nums">
+								Seu custo: {brl(Math.max(0, valorMensal(a) - recebidoNoRateio))}
+							</span>
+						</div>
+						<div className="flex flex-wrap gap-1.5">
+							{rateio
+								.filter((r) => r.tipo === "RECEBER")
+								.map((r) => (
+									<span
+										key={r.id}
+										className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 dark:text-emerald-200 bg-white/80 dark:bg-slate-900/50 px-2 py-0.5 rounded-lg border border-emerald-200/60 dark:border-emerald-500/20">
+										{r.pessoa_nome || "Participante"} · {brl(r.valor)}/mês
+									</span>
+								))}
+						</div>
 					</div>
 				)}
 
@@ -967,11 +1032,13 @@ function CartaoAssinatura(props: {
 					</div>
 				)}
 
-				{a.tipo !== "MINHA" && a.tipo !== "GRUPO" && historico.length > 0 && (
+				{a.tipo !== "GRUPO" && historico.length > 0 && (
 					<div className="flex flex-wrap gap-1.5">
 						{historico.map((ref) => {
 							const p = pagamentos.find((x) => x.competencia.slice(0, 7) === ref);
-							const vencido = vencimentoNoMes(a, ref) < hojeISO();
+							const detectadoNoMes = a.tipo === "MINHA" && s.mesesCobrados.has(ref);
+							const quitado = Boolean(p) || detectadoNoMes;
+							const vencido = !quitado && vencimentoNoMes(a, ref) < hojeISO();
 							return (
 								<button
 									key={ref}
@@ -979,16 +1046,18 @@ function CartaoAssinatura(props: {
 									title={
 										p
 											? `${a.tipo === "RECEBER" ? "Recebido" : "Pago"} em ${dataBR(p.pago_em)} · clique para desfazer`
-											: `Marcar ${nomeMes(ref)} como ${a.tipo === "RECEBER" ? "recebido" : "pago"}`
+											: detectadoNoMes
+												? `Cobrança detectada no extrato em ${nomeMes(ref)} · clique para vincular manualmente`
+												: `Vincular lançamento ou marcar ${nomeMes(ref)} como ${a.tipo === "RECEBER" ? "recebido" : "pago"}`
 									}
 									className={`text-[11px] font-black px-2.5 py-1 rounded-xl border transition-all cursor-pointer ${
-										p
+										quitado
 											? "bg-emerald-50 text-emerald-700 border-emerald-200/70 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25"
 											: vencido
 												? "bg-rose-50 text-rose-700 border-rose-200/70 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/25"
 												: "bg-slate-50 text-slate-500 border-slate-200/70 hover:border-violet-300 dark:bg-slate-800/80 dark:text-slate-400 dark:border-slate-700"
 									}`}>
-									{p ? "✓" : vencido ? "!" : "·"} {nomeMes(ref)}
+									{quitado ? "✓" : vencido ? "!" : "·"} {nomeMes(ref)}
 								</button>
 							);
 						})}
@@ -996,13 +1065,30 @@ function CartaoAssinatura(props: {
 				)}
 
 				{/* RODAPÉ DE AÇÕES */}
-				<div className="mt-auto pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-1.5">
+				<div className="mt-auto pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-1.5">
 					{a.tipo !== "MINHA" && a.tipo !== "GRUPO" && a.ativa && s.pendentes.length > 0 && (
 						<button
 							onClick={() => props.onPagar(s.pendentes[0])}
-							className="mr-auto flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black shadow-xs transition-colors cursor-pointer">
+							className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black shadow-xs transition-colors cursor-pointer">
 							<Check size={14} /> {verbo} {nomeMes(s.pendentes[0])}
 						</button>
+					)}
+					{a.tipo === "MINHA" && a.ativa && (
+						<>
+							<button
+								onClick={() => props.onPagar(s.pendentes[0] || mesAtualISO())}
+								className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black shadow-xs transition-colors cursor-pointer">
+								<Link2 size={13} /> Vincular lançamento
+							</button>
+							{props.onAdicionarParticipante && (
+								<button
+									onClick={props.onAdicionarParticipante}
+									title="Adicionar pessoa que contribui todo mês nesta assinatura"
+									className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs font-black transition-colors cursor-pointer">
+									<UserPlus size={13} /> Participante
+								</button>
+							)}
+						</>
 					)}
 					<div className="ml-auto flex items-center gap-1">
 						<button
@@ -1410,33 +1496,54 @@ function PagamentoModal(props: {
 	extrato: TxExtrato[];
 	usados: Set<string>;
 	contas: any[];
+	cartoes: any[];
 	onFechar: () => void;
 	onSalvo: () => void;
 }) {
 	const { a, mesRef } = props;
 	const recebendo = a.tipo === "RECEBER";
-	const candidatos = useMemo(() => candidatosPagamento(a, mesRef, props.extrato, props.usados).slice(0, 6), [a, mesRef, props.extrato, props.usados]);
-	const [modo, setModo] = useState<"SO_MARCAR" | "EXTRATO" | "LANCAR">(candidatos.length ? "EXTRATO" : "SO_MARCAR");
-	const [txId, setTxId] = useState(candidatos[0]?.id || "");
+	const ehMinha = a.tipo === "MINHA";
+	const [buscaTx, setBuscaTx] = useState("");
+	const candidatosPerto = useMemo(() => candidatosPagamento(a, mesRef, props.extrato, props.usados), [a, mesRef, props.extrato, props.usados]);
+	const listaExtrato = useMemo(
+		() => buscarLancamentosParaAssinatura(a, mesRef, props.extrato, props.usados, buscaTx).slice(0, 12),
+		[a, mesRef, props.extrato, props.usados, buscaTx],
+	);
+	const [modo, setModo] = useState<"SO_MARCAR" | "EXTRATO" | "LANCAR">(listaExtrato.length ? "EXTRATO" : "SO_MARCAR");
+	const [txId, setTxId] = useState(candidatosPerto[0]?.id || listaExtrato[0]?.id || "");
 	const [valor, setValor] = useState(Number(a.valor).toLocaleString("pt-BR", { minimumFractionDigits: 2 }));
 	const venc = vencimentoNoMes(a, mesRef);
 	const [data, setData] = useState(venc < hojeISO() ? hojeISO() : venc);
 	const [contaId, setContaId] = useState(props.contas[0]?.id || "");
 	const [salvando, setSalvando] = useState(false);
 
+	const nomeOrigem = (t: TxExtrato) => {
+		if (t.cartao_id) return props.cartoes.find((c) => c.id === t.cartao_id)?.nome || "Cartão";
+		if (t.conta_id) return props.contas.find((c) => c.id === t.conta_id)?.nome || "Conta";
+		return "";
+	};
+
 	const salvar = async () => {
 		const v = lerMoeda(valor);
-		if (!(v > 0)) return toast.error("Informe o valor.");
+		if (modo !== "EXTRATO" && !(v > 0)) return toast.error("Informe o valor.");
 		setSalvando(true);
 		try {
-			let transacao_id: string | null = null;
-			let pagoEm = data;
 			if (modo === "EXTRATO") {
-				const tx = candidatos.find((t) => t.id === txId);
-				if (!tx) throw new Error("Escolha o lançamento do extrato.");
-				transacao_id = tx.id;
-				pagoEm = tx.data.slice(0, 10);
-			} else if (modo === "LANCAR") {
+				const tx = props.extrato.find((t) => t.id === txId);
+				if (!tx) throw new Error("Escolha o lançamento do extrato ou fatura.");
+				await assinaturasService.vincularLancamento(props.userId, {
+					assinatura_id: a.id,
+					transacao_id: tx.id,
+					data: `${mesRef}-${tx.data.slice(8, 10)}`,
+					valor: tx.valor,
+					descricoes: [tx.descricao],
+				});
+				toast.success(`${nomeMes(mesRef)} vinculado — vigência atualizada e nome aprendido.`);
+				props.onSalvo();
+				return;
+			}
+			let transacao_id: string | null = null;
+			if (modo === "LANCAR") {
 				if (!contaId) throw new Error("Escolha a conta.");
 				const tx: any = await financeService.addTransacao(props.userId, {
 					tipo: recebendo ? "ENTRADA" : "GASTO",
@@ -1449,7 +1556,7 @@ function PagamentoModal(props: {
 				});
 				transacao_id = tx?.id || null;
 			}
-			await assinaturasService.marcarPago(props.userId, { assinatura_id: a.id, mesRef, valor: v, pago_em: pagoEm, transacao_id });
+			await assinaturasService.marcarPago(props.userId, { assinatura_id: a.id, mesRef, valor: v, pago_em: data, transacao_id });
 			toast.success(`${nomeMes(mesRef)} marcado como ${recebendo ? "recebido" : "pago"}.`);
 			props.onSalvo();
 		} catch (e: any) {
@@ -1475,10 +1582,10 @@ function PagamentoModal(props: {
 				<div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
 					<div>
 						<h2 className="text-lg font-black text-slate-800 dark:text-slate-100">
-							{recebendo ? "Recebi" : "Paguei"} · {a.nome}
+							{ehMinha ? "Vincular lançamento" : recebendo ? "Recebi" : "Paguei"} · {a.nome}
 						</h2>
 						<p className="text-xs font-semibold text-slate-500">
-							{a.pessoa_nome} · referente a {nomeMes(mesRef)} (vence {ddmm(venc)})
+							{a.pessoa_nome ? `${a.pessoa_nome} · ` : ""}referente a {nomeMes(mesRef)} (vence {ddmm(venc)})
 						</p>
 					</div>
 					<button onClick={props.onFechar} className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
@@ -1487,20 +1594,53 @@ function PagamentoModal(props: {
 				</div>
 
 				<div className="space-y-2">
-					{opcao("EXTRATO", "Já está no extrato", candidatos.length ? `Achei ${candidatos.length} lançamento(s) de ${brl(a.valor)} perto do vencimento` : "Nenhum lançamento com esse valor perto do vencimento")}
-					{modo === "EXTRATO" && candidatos.length > 0 && (
-						<div className="space-y-1 pl-2">
-							{candidatos.map((t) => (
-								<label key={t.id} className="flex items-center gap-2 text-xs cursor-pointer">
-									<input type="radio" checked={txId === t.id} onChange={() => setTxId(t.id)} />
-									<span className="text-slate-500 w-12">{ddmm(t.data)}</span>
-									<span className="flex-1 truncate font-bold text-slate-700 dark:text-slate-200">{t.descricao}</span>
-									<span className="font-black">{brl(t.valor)}</span>
-								</label>
-							))}
+					{opcao(
+						"EXTRATO",
+						"Vincular lançamento do extrato / fatura",
+						candidatosPerto.length
+							? `Achei ${candidatosPerto.length} sugestão(ões) perto do vencimento — ou busque qualquer lançamento`
+							: "Busque e vincule o débito, fatura de cartão ou Pix já lançado",
+					)}
+					{modo === "EXTRATO" && (
+						<div className="space-y-2 pl-1 pt-1">
+							<div className="relative">
+								<Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+								<input
+									value={buscaTx}
+									onChange={(e) => setBuscaTx(e.target.value)}
+									placeholder="Buscar por descrição, valor ou data..."
+									className={`${campo} !pl-8 !py-2 !text-xs`}
+								/>
+							</div>
+							{listaExtrato.length === 0 ? (
+								<p className="text-xs text-slate-400 px-2 py-1">Nenhum lançamento encontrado nos últimos meses.</p>
+							) : (
+								<div className="max-h-48 overflow-y-auto space-y-1 pr-1">
+									{listaExtrato.map((t) => {
+										const orig = nomeOrigem(t);
+										return (
+											<label
+												key={t.id}
+												className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs cursor-pointer border transition-colors ${
+													txId === t.id
+														? "border-violet-400 bg-violet-50/70 dark:bg-violet-500/15"
+														: "border-transparent hover:bg-slate-50 dark:hover:bg-slate-800/70"
+												}`}>
+												<input type="radio" checked={txId === t.id} onChange={() => setTxId(t.id)} />
+												<span className="text-slate-500 w-11 shrink-0">{ddmm(t.data)}</span>
+												<span className="flex-1 min-w-0">
+													<span className="block truncate font-bold text-slate-700 dark:text-slate-200">{t.descricao}</span>
+													{orig && <span className="block text-[10px] text-slate-400 truncate">{orig}</span>}
+												</span>
+												<span className="font-black shrink-0 tabular-nums">{brl(t.valor)}</span>
+											</label>
+										);
+									})}
+								</div>
+							)}
 						</div>
 					)}
-					{opcao("LANCAR", `Lançar agora na conta`, recebendo ? "Cria a entrada no extrato da conta" : "Cria a saída no extrato da conta")}
+					{opcao("LANCAR", "Lançar agora na conta", recebendo ? "Cria a entrada no extrato da conta" : "Cria a saída no extrato da conta")}
 					{opcao("SO_MARCAR", "Só marcar", "Não mexe no extrato")}
 				</div>
 
@@ -1535,7 +1675,7 @@ function PagamentoModal(props: {
 					</button>
 					<button
 						onClick={salvar}
-						disabled={salvando || (modo === "EXTRATO" && !candidatos.length)}
+						disabled={salvando || (modo === "EXTRATO" && !txId)}
 						className="px-5 py-2.5 rounded-xl font-black text-sm bg-violet-600 hover:bg-violet-700 text-white disabled:opacity-60 cursor-pointer">
 						{salvando ? "Salvando..." : "Confirmar"}
 					</button>

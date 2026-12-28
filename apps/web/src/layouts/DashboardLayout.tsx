@@ -548,7 +548,10 @@ export default function DashboardLayout() {
 
           {/* PAGE CONTENT */}
           <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6 relative">
-            <div className="max-w-6xl mx-auto w-full pb-24" id="main-outlet-wrapper">
+            <div
+              className={`${location.pathname.includes("importar") ? "max-w-[1600px]" : "max-w-6xl"} mx-auto w-full pb-24`}
+              id="main-outlet-wrapper"
+            >
               {convidado && (
                 <div role="status" className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50 dark:bg-indigo-950/30 px-4 py-3">
                   <p className="text-sm font-semibold text-indigo-900 dark:text-indigo-200">

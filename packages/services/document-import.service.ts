@@ -206,6 +206,10 @@ export class DocumentImportService {
     const isCsv = name.endsWith(".csv");
     const isOfx = name.endsWith(".ofx");
     const isExcel = name.endsWith(".xlsx") || name.endsWith(".xls");
+    const pareceOfxPorConteudo = (texto: string) => {
+      const inicio = texto.slice(0, 2048);
+      return /OFXHEADER\s*:/i.test(inicio) || /<OFX>/i.test(inicio);
+    };
 
     if (isPdf || isImage) {
       const base64DataUrl = await new Promise<string>((resolve, reject) => {
@@ -259,6 +263,28 @@ export class DocumentImportService {
       });
 
       return { isMultimodal: false, mimeType: "text/plain", textContent: excelText };
+    }
+
+    // Alguns bancos (ex.: Banco Inter) ou arquivos renomeados chegam sem a extensão ".ofx"
+    if (file.size <= 15 * 1024 * 1024) {
+      try {
+        const textContent = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = (e) => resolve(e.target?.result as string);
+          reader.onerror = reject;
+          reader.readAsText(file, "UTF-8");
+        });
+        if (pareceOfxPorConteudo(textContent)) {
+          return {
+            isMultimodal: false,
+            mimeType: "application/ofx",
+            textContent,
+            textoOriginal: String(textContent || "").replace(/^\uFEFF/, ""),
+          };
+        }
+      } catch {
+        // segue para o erro de formato não suportado
+      }
     }
 
     throw new Error("Formato de arquivo não suportado. Use PDF, Imagem, CSV, OFX ou Excel.");
@@ -655,8 +681,7 @@ DIRETRIZES FUNDAMENTAIS:
     }
 
     const hasCategory = header.includes("category") || header.includes("categoria");
-    const itens: any[] = [];
-    const pagamentos: any[] = [];
+    const linhas: Array<{ data: string; titulo: string; valor: number; categoria: string }> = [];
 
     for (let i = 1; i < lines.length; i++) {
       const line = lines[i];
@@ -692,6 +717,55 @@ DIRETRIZES FUNDAMENTAIS:
           : `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
       }
 
+      linhas.push({ data: dataIso, titulo: titleRaw, valor: amountNum, categoria: categoryRaw });
+    }
+
+    return this.montarFaturaCartao(linhas, { cartao: "Nubank" });
+  }
+
+  /**
+   * Fatura de cartão em OFX (<CREDITCARDMSGSRSV1>), lida linha a linha, sem IA.
+   * No OFX o sinal é o contrário do CSV: compra vem negativa; pagamento e estorno, positivos.
+   */
+  static tryParseCardOfx(texto: string): ExtracaoIAOutput | null {
+    if (!/<CREDITCARDMSGSRSV1>/i.test(texto)) return null;
+
+    const campo = (bloco: string, tag: string) =>
+      (bloco.match(new RegExp(`<${tag}>([^<\\r\\n]*)`, "i"))?.[1] || "")
+        .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&amp;/gi, "&")
+        .trim();
+
+    const linhas = texto.split(/<STMTTRN>/i).slice(1).flatMap((parte) => {
+      const bloco = parte.split(/<\/STMTTRN>|<\/BANKTRANLIST>|<LEDGERBAL>/i)[0];
+      const d = campo(bloco, "DTPOSTED");
+      const valor = -this.parseCurrencyString(campo(bloco, "TRNAMT"));
+      if (!/^\d{8}/.test(d) || !valor) return [];
+      return [{
+        data: `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`,
+        titulo: campo(bloco, "MEMO") || campo(bloco, "NAME") || "Compra no Cartão",
+        valor,
+        categoria: "Outros"
+      }];
+    });
+
+    const saldo = texto.match(/<LEDGERBAL>[\s\S]*?<BALAMT>\s*([-+\d.,]+)/i)?.[1];
+    const banco = campo(texto, "ORG");
+    return this.montarFaturaCartao(linhas, {
+      cartao: detectarInstituicao(banco)?.nome || banco || "Cartão",
+      // Saldo negativo = valor devido
+      totalInformadoBanco: saldo ? Math.max(0, -this.parseCurrencyString(saldo)) : undefined
+    });
+  }
+
+  /** Classifica as linhas de uma fatura. `valor` positivo = compra; negativo = pagamento ou crédito. */
+  static montarFaturaCartao(
+    linhas: Array<{ data: string; titulo: string; valor: number; categoria: string }>,
+    opcoes: { cartao: string; totalInformadoBanco?: number }
+  ): ExtracaoIAOutput | null {
+    const itens: any[] = [];
+    const pagamentos: any[] = [];
+
+    for (const { data: dataIso, titulo: titleRaw, valor: amountNum, categoria: categoryRaw } of linhas) {
       const valorOriginal = amountNum;
       const valorFinanceiro = Math.abs(amountNum);
       const sinalOriginal = amountNum >= 0 ? 1 : -1;
@@ -768,16 +842,18 @@ DIRETRIZES FUNDAMENTAIS:
     if (itens.length === 0 && pagamentos.length === 0) return null;
 
     const validacaoTotais = this.validateInvoiceTotals({
+      totalInformadoBanco: opcoes.totalInformadoBanco,
       itens,
       pagamentos
     });
+    const avisoTotal = validacaoTotais.bateComBanco ? "" : ` ${validacaoTotais.resumoAuditoria}`;
 
     return {
       tipo_documento: "fatura_cartao",
       confianca: 1.0,
-      resumo: `Fatura de Cartão Nubank com ${itens.length} lançamentos de fatura e ${pagamentos.length} pagamentos identificados. Total apurado: R$ ${validacaoTotais.totalCalculado.toFixed(2)}.`,
+      resumo: `Fatura de Cartão ${opcoes.cartao} com ${itens.length} lançamentos de fatura e ${pagamentos.length} pagamentos identificados. Total apurado: R$ ${validacaoTotais.totalCalculado.toFixed(2)}.${avisoTotal}`,
       dados: {
-        cartao_nome_ou_final: "Nubank",
+        cartao_nome_ou_final: opcoes.cartao,
         valor_total: validacaoTotais.totalCalculado,
         valor_pago: pagamentos.reduce((s, p) => s + p.valor, 0),
         saldo_devedor: Math.max(0, validacaoTotais.totalCalculado - pagamentos.reduce((s, p) => s + p.valor, 0)),
@@ -911,6 +987,12 @@ DIRETRIZES FUNDAMENTAIS:
       }
     }
 
+    // Fatura em OFX também é lida direto: a IA errava sinais, estornos e valores
+    if (fileContent.mimeType === "application/ofx" && textoCsv) {
+      const faturaOfx = this.tryParseCardOfx(textoCsv);
+      if (faturaOfx) return faturaOfx;
+    }
+
     const prompt = this.getStructuredPrompt();
     const fileContextPrompt = `${prompt}
 
@@ -935,7 +1017,10 @@ ${fileContent.textContent}`];
     const temItensBancarios = (dados.itens || []).some((it: any) => /(^|[^\p{L}])(pix|sal[aá]rio|ted|doc|dep[oó]sito|transfer[eê]ncia|rendimento|saldo|resgate|aplica[çc][aã]o)(?![\p{L}])/iu.test(it.descricao || ""));
     
     // OFX diz o que é: <CREDITCARDMSGSRSV1> = fatura de cartão; <BANKMSGSRSV1> = conta
-    const textoOfx = /\.ofx$/i.test(file.name || "") ? String(fileContent.textContent || "") : "";
+    const textoOfx =
+      fileContent.mimeType === "application/ofx" || /\.ofx$/i.test(file.name || "")
+        ? String(fileContent.textContent || "")
+        : "";
     const ofxDeCartao = /<CREDITCARDMSGSRSV1>/i.test(textoOfx);
     const ofxDeConta = /<BANKMSGSRSV1>/i.test(textoOfx);
 
@@ -977,7 +1062,11 @@ ${fileContent.textContent}`];
         const isDesconto = desc.includes("desconto") && !desc.includes("compra");
         const isPagamentoRecebido = desc.includes("pagamento recebido") || desc.includes("pgto recebido");
 
-        if (rawValor < 0 || (isAbatimentoRenegociacao && isNegativoNoTexto) || isDesconto || isPagamentoRecebido) {
+        // Estorno/crédito de compra abate a fatura, mas não é pagamento
+        const isEstornoCompra = /\bestorno\b|^\s*cr[eé]dito de\b|reembolso/i.test(desc) && !isAbatimentoRenegociacao && !isPagamentoRecebido;
+        if (isEstornoCompra) {
+          itensValidos.push({ ...it, valor: vlrAbs, natureza: "ESTORNO" });
+        } else if (rawValor < 0 || (isAbatimentoRenegociacao && isNegativoNoTexto) || isDesconto || isPagamentoRecebido) {
           pagamentos.push({
             data: it.data,
             descricao: it.descricao,

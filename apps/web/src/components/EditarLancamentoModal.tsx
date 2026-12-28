@@ -566,8 +566,8 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 				}
 				mensagemRealocacao = partes.join(" ");
 			}
-			// Categoria Assinaturas: marca o mês como pago e aprende o nome do banco
-			if (modo === "SIMPLES" && assinaturaId && assinaturaId !== assinaturaInicial) {
+			// Assinatura vinculada (funciona em qualquer categoria, ex.: Casa - Conta Internet)
+			if (assinaturaId && assinaturaId !== assinaturaInicial) {
 				await assinaturasService
 					.vincularLancamento(original.usuario_id, {
 						assinatura_id: assinaturaId,
@@ -848,13 +848,13 @@ export default function EditarLancamentoModal({ transacaoId, onClose, onSalvo, t
 								<SeletorCategoria tipo={tipoCategoria} value={categoriaId} onChange={setCategoriaId} className={campo} />
 							</label>
 						)}
-						{tipoCategoria && modo === "SIMPLES" && original && (
+						{tipoCategoria && original && (
 							<SeletorAssinatura
 								categoria={categoriaId}
 								categoriaEhId
 								entrada={original.tipo === "RECEITA"}
 								descricao={`${original.descricao || ""} ${descricao}`}
-								valor={lerValor(valor)}
+								valor={valorFinal}
 								value={assinaturaId}
 								onChange={setAssinaturaId}
 							/>

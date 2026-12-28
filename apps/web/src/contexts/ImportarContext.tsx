@@ -1304,6 +1304,7 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 					.filter((t: any) => {
 						const desc = (t.descricao || "").toLowerCase();
 						const rawVal = Number(t.valor) || 0;
+						if (t.natureza === "ESTORNO") return true; // crédito: abate a fatura
 						if (rawVal < 0 || desc.includes("desconto") || desc.includes("pagamento recebido")) return false;
 						return true;
 					})
@@ -1315,7 +1316,7 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 							metodo_pagamento: "Crédito",
 							conta_id: null,
 							cartao_id: detectedCartaoId,
-							tipo: isLimite ? "AJUSTE" : (t.tipo || "DESPESA"),
+							tipo: isLimite ? "AJUSTE" : t.natureza === "ESTORNO" ? "ESTORNO" : (t.tipo || "DESPESA"),
 							categoria_sugerida: isLimite ? "Financiamento / Ajuste de Limite" : (t.categoria_sugerida || "Outros")
 						};
 					});
@@ -1401,7 +1402,8 @@ export function ImportarProvider({ children }: { children: React.ReactNode }) {
 				                    t.subtipo === "APLICACAO_RDB";
 
 				const isLimiteConvertido = descLower.includes("limite convertido") || t.subtipo === "CONVERSAO_LIMITE_CARTAO";
-				const isExtratoBancario = tipoDocumento === "extrato_bancario";
+				// Do arquivo atual: o estado `tipoDocumento` aqui ainda é o do documento importado antes
+				const isExtratoBancario = ext.tipo_documento === "extrato_bancario";
 				const isFaturaItem = !isExtratoBancario && (
 					isFatura || 
 					Boolean(t.cartao_id) || 

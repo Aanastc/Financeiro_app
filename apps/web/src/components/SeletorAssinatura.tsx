@@ -51,12 +51,13 @@ export default function SeletorAssinatura(props: {
 			.then(({ data }) => setNomeCategoria(data?.nome || ""));
 	}, [props.categoria, props.categoriaEhId]);
 
+	const [abertoManual, setAbertoManual] = useState(false);
 	const ehAssinatura = chaveCategoria(nomeCategoria) === "assinatura";
 	const opcoes = lista.filter((a) => (props.entrada ? a.tipo === "RECEBER" : a.tipo !== "RECEBER"));
 
 	// Já escolhe a assinatura que bate com a descrição (nome do banco aprendido ou pessoa + valor)
 	useEffect(() => {
-		if (!ehAssinatura || props.value || sugeriu.current || !opcoes.length) return;
+		if (props.value || sugeriu.current || !opcoes.length) return;
 		const a = sugerirAssinatura(opcoes, { descricao: props.descricao, valor: props.valor, entrada: props.entrada });
 		if (a) {
 			sugeriu.current = true;
@@ -65,20 +66,26 @@ export default function SeletorAssinatura(props: {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [ehAssinatura, opcoes.length, props.descricao, props.valor]);
 
-	// Saiu da categoria Assinaturas: desliga
-	useEffect(() => {
-		if (!ehAssinatura && props.value) props.onChange("");
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [ehAssinatura]);
-
-	if (!ehAssinatura) return null;
 	if (!opcoes.length) {
+		if (!ehAssinatura) return null;
 		return <p className="text-[11px] font-semibold text-slate-400">Nenhuma assinatura cadastrada ainda (aba Assinaturas).</p>;
+	}
+
+	const mostrarSeletor = ehAssinatura || Boolean(props.value) || abertoManual;
+	if (!mostrarSeletor) {
+		return (
+			<button
+				type="button"
+				onClick={() => setAbertoManual(true)}
+				className="inline-flex items-center gap-1.5 text-[11px] font-bold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer">
+				<Repeat size={12} /> Vincular a uma assinatura (opcional)
+			</button>
+		);
 	}
 	return (
 		<label className="block space-y-1">
 			<span className="text-[10px] font-black uppercase tracking-wider text-violet-600 dark:text-violet-400 flex items-center gap-1">
-				<Repeat size={12} /> Qual assinatura?
+				<Repeat size={12} /> {ehAssinatura ? "Qual assinatura?" : "Assinatura vinculada (opcional)"}
 			</span>
 			<select
 				value={props.value}
@@ -95,7 +102,9 @@ export default function SeletorAssinatura(props: {
 					</option>
 				))}
 			</select>
-			<span className="block text-[11px] text-slate-400">Marca o mês como pago e o app aprende o nome que vem no banco.</span>
+			<span className="block text-[11px] text-slate-400">
+				Marca o mês como pago, atualiza a vigência e o app aprende o nome que vem no banco (mesmo fora da categoria Assinaturas).
+			</span>
 		</label>
 	);
 }

@@ -77,17 +77,19 @@ export interface AssinaturaDetectada {
 	categoria: string | null;
 }
 
-/** Categoria que o próprio usuário usa para assinaturas */
+/** Categoria que o próprio usuário usa para assinaturas (inclui internet/telefonia recorrente) */
 function categoriaDeAssinatura(cat?: string | null) {
 	const c = normalizar(cat || "");
-	return /assinatura|streaming|servicos? digita|apps? e servicos/.test(c);
+	return /assinatura|streaming|servicos? digita|apps? e servicos|internet|fibra|banda larga|telefon|celular|plano movel/.test(c);
 }
 
 /** Categorias que nunca são assinatura, mesmo se o gasto se repetir todo mês */
 function categoriaQueNaoEhAssinatura(cat?: string | null) {
 	const c = normalizar(cat || "");
 	if (!c) return false;
-	return /mercado|aliment|restaurante|lanche|delivery|ifood|padaria|transporte|uber|combust|gasolina|posto|estacion|farmacia|saude|medic|roupa|vestu|casa|moradia|aluguel|condominio|luz|energia|agua|gas|internet|telefon|celular|educa|escola|faculdade|curso|pet|beleza|presente|viagem|imposto|taxa|tarifa|juros|emprestimo|financiamento|cartao|fatura|transfer|pix|investiment|divida/.test(
+	// Se a categoria/subcategoria menciona internet/telefonia (ex.: "Casa - Conta Internet"), pode ser assinatura
+	if (/internet|fibra|banda larga|telefon|celular/.test(c)) return false;
+	return /mercado|aliment|restaurante|lanche|delivery|ifood|padaria|transporte|uber|combust|gasolina|posto|estacion|farmacia|saude|medic|roupa|vestu|casa|moradia|aluguel|condominio|luz|energia|agua|gas|educa|escola|faculdade|curso|pet|beleza|presente|viagem|imposto|taxa|tarifa|juros|emprestimo|financiamento|cartao|fatura|transfer|pix|investiment|divida/.test(
 		c,
 	);
 }
@@ -99,6 +101,8 @@ const SERVICOS = [
 	"anthropic", "claude.ai", "microsoft", "xbox", "playstation", "psn", "nintendo", "adobe", "canva", "notion", "dropbox",
 	"duolingo", "tinder", "bumble", "linkedin", "smart fit", "smartfit", "gympass", "wellhub", "ifood club", "uber one",
 	"meli+", "mercado pago assinatura", "kindle", "audible", "tidal", "telecine", "mubi", "twitch", "patreon", "github",
+	"vivo fibra", "claro net", "claro resid", "claro s a", "oi fibra", "tim live", "starlink", "brisanet", "algar telecom",
+	"vero internet", "desktop internet", "unifique", "sky banda",
 ];
 
 export const normalizar = (s: string) =>
@@ -209,23 +213,69 @@ export function sugerirAssinatura(lista: Assinatura[], l: { descricao: string; v
 const primeiroNome = (nome: string | null | undefined) => normalizar(nome || "").split(/\s+/)[0] || "";
 
 /**
- * Procura no extrato o pagamento de uma cobrança entre pessoas (RECEBER: entrada,
- * PAGAR: saída) com o mesmo valor, até 10 dias antes/depois do vencimento.
- * Se a descrição tiver o nome da pessoa, vem primeiro.
+ * Procura no extrato o pagamento de uma cobrança (RECEBER: entrada,
+ * PAGAR/MINHA: saída em conta ou fatura) com o mesmo valor, até 10 dias antes/depois do vencimento.
+ * Se a descrição tiver o nome da pessoa ou da assinatura, vem primeiro.
  */
 export function candidatosPagamento(a: Assinatura, mesRef: string, txs: TxExtrato[], usados: Set<string>): TxExtrato[] {
 	const venc = new Date(`${vencimentoNoMes(a, mesRef)}T12:00:00`).getTime();
 	const tipoTx = a.tipo === "RECEBER" ? "RECEITA" : "DESPESA";
 	const nome = primeiroNome(a.pessoa_nome);
 	return txs
-		.filter(
-			(t) =>
-				t.tipo === tipoTx &&
-				!usados.has(t.id) &&
-				Math.abs(Number(t.valor) - Number(a.valor)) < 0.01 &&
-				Math.abs(new Date(`${t.data.slice(0, 10)}T12:00:00`).getTime() - venc) <= 10 * 86_400_000,
-		)
-		.sort((x, y) => Number(normalizar(y.descricao).includes(nome)) - Number(normalizar(x.descricao).includes(nome)));
+		.filter((t) => {
+			if (t.tipo !== tipoTx || usados.has(t.id)) return false;
+			const difDias = Math.abs(new Date(`${t.data.slice(0, 10)}T12:00:00`).getTime() - venc) / 86_400_000;
+			const mesmoValor = Math.abs(Number(t.valor) - Number(a.valor)) < 0.01;
+			if (a.tipo === "MINHA") {
+				// Para assinaturas próprias (cartão ou débito), aceita mesmo nome no mês ou mesmo valor perto do vencimento
+				const mesmoMes = t.data.slice(0, 7) === mesRef;
+				return (mesmoMes && descricaoEhDaAssinatura(a, t.descricao)) || (mesmoValor && difDias <= 15);
+			}
+			return mesmoValor && difDias <= 10;
+		})
+		.sort((x, y) => {
+			const sx = Number(descricaoEhDaAssinatura(a, x.descricao)) * 2 + Number(nome.length >= 3 && normalizar(x.descricao).includes(nome));
+			const sy = Number(descricaoEhDaAssinatura(a, y.descricao)) * 2 + Number(nome.length >= 3 && normalizar(y.descricao).includes(nome));
+			return sy - sx || Math.abs(Number(x.valor) - Number(a.valor)) - Math.abs(Number(y.valor) - Number(a.valor));
+		});
+}
+
+/**
+ * Busca ampla de lançamentos do extrato/fatura para vincular manualmente à assinatura
+ * (funciona mesmo se o valor mudou ou se o pagamento caiu fora da janela de vencimento).
+ */
+export function buscarLancamentosParaAssinatura(
+	a: Assinatura,
+	mesRef: string,
+	txs: TxExtrato[],
+	usados: Set<string>,
+	busca: string,
+): TxExtrato[] {
+	const tipoTx = a.tipo === "RECEBER" ? "RECEITA" : "DESPESA";
+	const q = normalizar(busca.trim());
+	const venc = new Date(`${vencimentoNoMes(a, mesRef)}T12:00:00`).getTime();
+	const nome = primeiroNome(a.pessoa_nome);
+	return txs
+		.filter((t) => {
+			if (t.tipo !== tipoTx || usados.has(t.id)) return false;
+			if (!q) return true;
+			const desc = normalizar(`${t.descricao} ${t.categoria || ""}`);
+			const valStr = Number(t.valor).toFixed(2).replace(".", ",");
+			return desc.includes(q) || valStr.includes(q) || t.data.includes(q);
+		})
+		.sort((x, y) => {
+			const score = (t: TxExtrato) => {
+				let s = 0;
+				if (descricaoEhDaAssinatura(a, t.descricao)) s += 10;
+				if (nome.length >= 3 && normalizar(t.descricao).includes(nome)) s += 8;
+				if (Math.abs(Number(t.valor) - Number(a.valor)) < 0.01) s += 6;
+				if (t.data.slice(0, 7) === mesRef) s += 4;
+				const dias = Math.abs(new Date(`${t.data.slice(0, 10)}T12:00:00`).getTime() - venc) / 86_400_000;
+				if (dias <= 15) s += 2;
+				return s;
+			};
+			return score(y) - score(x) || y.data.localeCompare(x.data);
+		});
 }
 
 /** O candidato é forte o bastante para sugerir sozinho (nome da pessoa na descrição)? */

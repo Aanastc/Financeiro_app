@@ -51,7 +51,7 @@ function CurrencyTableInput({
 	};
 
 	return (
-		<div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 focus-within:border-indigo-500 dark:focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 transition-all min-w-[130px] max-w-[155px] shadow-2xs">
+		<div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 px-2 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 focus-within:border-indigo-500 dark:focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 transition-all min-w-[108px] max-w-[132px] shadow-2xs">
 			<span className={`text-[11px] font-black select-none px-1.5 py-0.5 rounded-md ${badgeColorClass}`}>
 				R$
 			</span>
@@ -177,7 +177,7 @@ function CategoryCreatableSelect({
 	};
 
 	return (
-		<div className="relative w-full min-w-[140px]" ref={containerRef}>
+		<div className="relative w-full min-w-[125px]" ref={containerRef}>
 			<div className="relative flex items-center">
 				<input
 					type="text"
@@ -434,7 +434,6 @@ export default function ImportadorWeb() {
 								processarArquivo(e.target.files[0]);
 							}
 						}}
-						accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.xlsx,.xls,.ofx"
 					/>
 					
 					<div className="w-24 h-24 bg-indigo-50 dark:bg-indigo-950/30 rounded-full flex items-center justify-center text-indigo-500 dark:text-indigo-400 animate-bounce">
@@ -834,14 +833,14 @@ export default function ImportadorWeb() {
 								<table className="w-full text-left">
 									<thead className="bg-slate-50 dark:bg-slate-950">
 										<tr className="text-[10px] font-black text-gray-400 dark:text-slate-500 uppercase">
-											<th className="p-3 w-24">Tipo</th>
-											<th className="p-3 w-28">Data</th>
-											<th className="p-3 min-w-[200px]">Descrição</th>
-											<th className="p-3 w-32">Valor (R$)</th>
-											<th className="p-3 min-w-[160px]">Categoria / Destino</th>
-											<th className="p-3 min-w-[150px]">Conta / Cartão</th>
-											<th className="p-3 min-w-[220px]">Terceiros / Divisão</th>
-											<th className="p-3 text-center w-12">Ação</th>
+											<th className="px-2 py-2.5 w-24">Tipo</th>
+											<th className="px-2 py-2.5 w-28">Data</th>
+											<th className="px-2 py-2.5 min-w-[170px]">Descrição</th>
+											<th className="px-2 py-2.5 w-28">Valor (R$)</th>
+											<th className="px-2 py-2.5 min-w-[135px]">Categoria / Destino</th>
+											<th className="px-2 py-2.5 min-w-[125px]">Conta / Cartão</th>
+											<th className="px-2 py-2.5 min-w-[175px]">Terceiros / Divisão</th>
+											<th className="px-2 py-2.5 text-center w-10">Ação</th>
 										</tr>
 									</thead>
 									<tbody className="divide-y divide-gray-100 dark:divide-slate-800">
@@ -1000,18 +999,18 @@ export default function ImportadorWeb() {
 													</td>
 
 													{/* DATA */}
-													<td className="p-3">
+													<td className="px-2 py-2.5">
 														<input 
 															type="date" 
-															className="bg-transparent border-none outline-none font-bold text-xs text-slate-700 dark:text-slate-200 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 focus:bg-slate-100 dark:focus:bg-slate-800 transition-colors"
+															className="bg-transparent border-none outline-none font-bold text-xs text-slate-700 dark:text-slate-200 p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 focus:bg-slate-100 dark:focus:bg-slate-800 transition-colors w-[112px]"
 															value={item.data}
 															onChange={(e) => updateItem(item.id, "data", e.target.value)}
 														/>
 													</td>
 
 													{/* DESCRIÇÃO */}
-													<td className="p-3">
-														<div className="flex flex-col gap-1 max-w-[280px]">
+													<td className="px-2 py-2.5">
+														<div className="flex flex-col gap-1 max-w-[260px]">
 															<textarea 
 																rows={1}
 																className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 rounded-xl p-2 font-bold text-xs text-slate-800 dark:text-slate-100 outline-none focus:border-indigo-500 break-words whitespace-normal resize-none overflow-hidden"
@@ -1031,6 +1030,11 @@ export default function ImportadorWeb() {
 																	💳 Parcela {item.parcela_atual || 1}/{item.total_parcelas} (gerará ciclo completo)
 																</span>
 															)}
+															{item.tipo_transacao === "Fatura" && item.tipo === "ESTORNO" && (
+																<span className="text-[10px] font-bold text-amber-700 dark:text-amber-300">
+																	↩ Estorno (abate a fatura)
+																</span>
+															)}
 															{item.nome_terceiro && (
 																<span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
 																	Favorecido: {item.nome_terceiro}
@@ -1040,7 +1044,7 @@ export default function ImportadorWeb() {
 													</td>
 
 													{/* VALOR */}
-													<td className="p-3">
+													<td className="px-2 py-2.5">
 														<CurrencyTableInput 
 															value={item.valor}
 															onChange={(val) => updateItem(item.id, "valor", val)}
@@ -1070,7 +1074,7 @@ export default function ImportadorWeb() {
 													</td>
 
 													{/* CATEGORIA / DESTINO */}
-													<td className="p-3 min-w-[150px]">
+													<td className="px-2 py-2.5 min-w-[135px]">
 														{item.tipo_transacao === "Transferencia" ? (
 															<div className="flex flex-col gap-1.5">
 																<button
@@ -1199,7 +1203,7 @@ export default function ImportadorWeb() {
 													</td>
 
 													{/* CONTA / CARTÃO */}
-													<td className="p-3 min-w-[140px]">
+													<td className="px-2 py-2.5 min-w-[125px]">
 														{item.tipo_transacao === "PagamentoFatura" ? (
 															<div className="flex flex-col gap-1">
 																<div className="flex items-center justify-between">
@@ -1296,7 +1300,7 @@ export default function ImportadorWeb() {
 													</td>
 
 													{/* TERCEIROS */}
-													<td className="p-3 min-w-[220px]">
+													<td className="px-2 py-2.5 min-w-[175px]">
 														{item.tipo_transacao === "PagamentoFatura" ? (
 															<div className="text-xs font-bold text-slate-400 dark:text-slate-500 italic text-center">-</div>
 														) : (
